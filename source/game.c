@@ -48,9 +48,7 @@ void game_start(Game *g) {
                   {32, 130, 54, 2, 0},   {-115, 185, 84, 2, 0},
                   {160, 237, 112, 2, 0}, {-38, 70, 72, 3, 0}};
   memcpy(g->obj, o, sizeof(o));
-  g->mx = -130;
-  g->my = 180;
-  g->mz = 61;
+  enemies_init(g);
   g->notice = 5;
 }
 static float approach(float speed, float target, float delta) {
@@ -171,11 +169,12 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
     g->lights = !g->lights;
   if (g->battery < .1f)
     g->lights = 0;
+  int pulse = 0;
   if ((p & SONAR) && g->ping_cd <= 0 && g->battery > 2) {
     g->battery -= 2;
     g->ping = 2.8f;
     g->ping_cd = 4;
-    g->alert = 6;
+    pulse = 1;
   }
   float turn = clamp(ax + (!!(held & RIGHT)) - (!!(held & LEFT)), -1, 1),
         move = clamp(-ay + (!!(held & UP)) - (!!(held & DOWN)), -1, 1),
@@ -226,36 +225,7 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
     g->speed = g->yaw = g->heave = 0;
     return;
   }
-  // A light- and noise-sensitive hunter: it follows activity and loses track in
-  // darkness.
-  float dx = g->x - g->mx, dy = g->y - g->my, dz = g->z - g->mz,
-        md = d3(dx, dy, dz);
-  g->alert = maxf(0, g->alert - dt);
-  if ((g->lights && md < 78) || (fabsf(g->speed) > .5f && md < 38))
-    g->alert = maxf(g->alert, 2.5f);
-  float targetx = g->x, targety = g->y, targetz = g->z;
-  float speed = g->alert > 0 ? 11.4f : 4;
-  if (g->alert <= 0) {
-    targetx = -58 + 95 * sinf(g->elapsed * .14f);
-    targety = 188 + 58 * cosf(g->elapsed * .12f);
-    targetz = 72 + 20 * sinf(g->elapsed * .17f);
-  }
-  float vx = targetx - g->mx, vy = targety - g->my, vz = targetz - g->mz,
-        d = maxf(1, d3(vx, vy, vz));
-  g->mx += vx / d * speed * dt;
-  g->my += vy / d * speed * dt;
-  g->mz += vz / d * speed * dt;
-  g->mz = clamp(g->mz, 4, bottom(g->mx, g->my) - 2);
-  if (g->z > 1 && md < 10 && g->hit <= 0 && g->alert > 0) {
-    g->hull = maxf(0, g->hull - 26);
-    g->hit = 4;
-    g->flash = .65f;
-    g->mx -= dx / (md + .01f) * 22;
-    g->my -= dy / (md + .01f) * 22;
-    g->mz -= dz / (md + .01f) * 8;
-    g->mx = clamp(g->mx, -500, 500);
-    g->my = clamp(g->my, -500, 500);
-  }
+  enemies_step(g, dt, pulse);
   if (g->oxygen <= 0 || g->hull <= 0) {
     g->reason = g->oxygen <= 0 ? 0 : 1;
     g->mode = MODE_LOSE;
@@ -370,32 +340,6 @@ static int blocked(Game *g, float x, float y, float z, float d) {
   }
   return d < 0;
 }
-static void monster(Game *g) {
-  int x, y;
-  float d;
-  if (!project(g, g->mx, g->my, g->mz, &x, &y, &d))
-    return;
-  if (blocked(g, g->mx, g->my, g->mz, d) || d > (g->lights ? 100 : 35))
-    return;
-  int r = (int)clamp(1850 / d, 6, 118);
-  float bob = sinf(g->elapsed * 3);
-  uint32_t c = fog(7, 18, 25, d), edge = fog(21, 42, 43, d);
-  disk(x, y, r, r / 3 + 2, c);
-  tri(x + r / 3, y - r / 5, x + r * 2, y - r / 2 + (int)(bob * r / 4), x + r,
-      y + r / 7, c);
-  tri(x + r, y, x + r * 2, y + r / 2 + (int)(bob * r / 4), x + r * 3 / 2,
-      y - r / 10, c);
-  tri(x - r / 4, y - r / 4, x + r / 4, y - r * 3 / 4, x + r / 2, y - r / 5,
-      edge);
-  for (int i = 0; i < 5; i++) {
-    int q = x - r / 2 + i * r / 5;
-    line(q, y + r / 4, q - r / 5,
-         y + r / 2 + (int)(sinf(g->elapsed * 2 + i) * r / 7), c);
-  }
-  disk(x - r * 2 / 3, y - r / 10, maxf(1, r / 19), maxf(1, r / 23),
-       RGB(181, 103, 71));
-  line(x - r * 4 / 5, y + r / 10, x - r / 2, y + r / 6, edge);
-}
 #define GREEN 0xffa4ef93
 #define DIM 0xff8db279
 #define GOLD 0xff86dffa
@@ -471,7 +415,8 @@ static void init_water(void) {
 static void ocean(Game *g) {
   init_water();
   float sn = sinf(g->heading), cs = cosf(g->heading);
-  horizon = 72 - (int)g->pitch;
+  horizon = 72 - (int)g->pitch + (int)g->gaze;
+  memset(scene_depth, 0, sizeof scene_depth);
   for (int y = 0; y < 188; y += 2) {
     uint32_t *p = F + y * STRIDE, *a = water[g->lights][y / 2];
     for (int i = 0; i < 120; i++) {
@@ -503,6 +448,7 @@ static void ocean(Game *g) {
       float light = beam * (1 - range * .01f);
       int base = (int)(light * 130);
       int cap = y + (int)(180 / t);
+      unsigned short depth = (unsigned short)(24000.f / t);
       int noise = (xx * 17 + yy * 23) % 11;
       for (int j = y; j < top; j++) {
         int b = base * (j < cap ? 100 : 64) / 100;
@@ -530,6 +476,7 @@ static void ocean(Game *g) {
         uint32_t c = shade[mat][b > 127 ? 127 : b];
         uint32_t *q = F + j * STRIDE + x;
         q[0] = q[1] = c;
+        scene_depth[j][i] = depth;
       }
       top = y;
     }
@@ -545,14 +492,16 @@ static void ocean(Game *g) {
       v /= 3;
     pixel(x, y, RGB(v, v + 11, v + 14));
   }
-  monster(g);
+  enemies_draw(g, F, horizon);
   for (int i = 0; i < 3; i++) {
     int x, y;
     float d;
     Object *o = g->obj + i;
     if (o->taken || !project(g, o->x, o->y, o->z, &x, &y, &d))
       continue;
-    if (blocked(g, o->x, o->y, o->z, d))
+    if ((x >= 0 && x < W && y >= 0 && y < 188 &&
+         scene_depth[y][x / 2] > 24000.f / d + 1) ||
+        blocked(g, o->x, o->y, o->z, d))
       continue;
     int r = clamp(103 / d, 2, 16);
     uint32_t c = fog(249, 183, 63, d * 1.65f);
@@ -583,16 +532,20 @@ static void radar(Game *g) {
   if (g->launch < LOWER)
     return;
   float sn = sinf(g->heading), cs = cosf(g->heading);
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 4 + COUNT_BEASTS; i++) {
     if (i < 3 && g->obj[i].taken)
       continue;
-    float dx = (i == 4 ? g->mx : g->obj[i].x) - g->x,
-          dy = (i == 4 ? g->my : g->obj[i].y) - g->y;
+    float dx = (i >= 4 ? g->enemy[i - 4].x : g->obj[i].x) - g->x,
+          dy = (i >= 4 ? g->enemy[i - 4].y : g->obj[i].y) - g->y;
     float range = g->ping > 0 ? 300 : 105;
     float u = (dx * cs - dy * sn) * 32 / range,
           v = -(dx * sn + dy * cs) * 32 / range;
-    if (u * u + v * v <= 1024)
-      disk(x + u, y + v, 2, 2, i == 4 ? RED : i == 3 ? 0xffffda92 : GOLD);
+    if (u * u + v * v <= 1024) {
+      if (i == 5)
+        rect(x + u - 2, y + v - 2, 5, 5, RGB(246, 128, 65));
+      else
+        disk(x + u, y + v, 2, 2, i == 4 ? RED : i == 3 ? 0xffffda92 : GOLD);
+    }
   }
 }
 #define T(ru, enText) (g->en ? (enText) : (ru))
@@ -673,8 +626,25 @@ static void hud(Game *g) {
            : turn > .045  ? ">"
                           : "=",
            (int)fabsf(turn * 180 / PI), range, (int)o->z);
-  msg(20, b, t == 3 ? GREEN : GOLD);
-  if (t < 3 && d < 16)
+  if (g->enemy[WALKER].attack > 0 || g->enemy[HUNTER].attack > 0 ||
+      g->flash > 0) {
+    // Leave the upper part of the window clear during the actual strike.
+  } else if (g->gaze > 4) {
+    int side = g->enemy[WALKER].pan < 0 ? 258 : 17;
+    rect(side, 17, 204, 17, BLACK);
+    label(side + 4, 19, b, 1, t == 3 ? GREEN : GOLD);
+  } else
+    msg(20, b, t == 3 ? GREEN : GOLD);
+  if (g->flash > 0)
+    msg(146,
+        g->attacker == WALKER ? T("УДАР ЦИКЛОПА", "GIANT STRIKE")
+                              : T("УКУС ОХОТНИКА", "HUNTER BITE"),
+        RED);
+  else if (g->enemy[WALKER].attack > 0)
+    msg(146, T("ЗАМАХ   УКЛОНИСЬ", "SWING   EVADE"), RED);
+  else if (g->enemy[HUNTER].attack > 0)
+    msg(146, T("ОХОТНИК АТАКУЕТ", "HUNTER ATTACK"), RED);
+  else if (t < 3 && d < 16)
     msg(146, T("X  ПОДНЯТЬ АРТЕФАКТ", "X  RECOVER ARTIFACT"), GOLD);
   else if (g->hold > 0) {
     snprintf(b, sizeof b, T("ПОДЪЁМ ЧЕРЕЗ %d С", "HOIST IN %d S"),
@@ -690,12 +660,14 @@ static void hud(Game *g) {
         g->z == 0 ? T("ОСТАНОВИТЕСЬ НА 5 С", "HOLD STILL FOR 5 S")
                   : T("R  ВСПЛЫТЬ У СУДНА", "R  SURFACE FOR PICKUP"),
         GREEN);
-  else if (g->flash > 0)
-    msg(146, T("УДАР ПО КОРПУСУ", "HULL IMPACT"), RED);
   else if (g->notice > 0 && g->cargo)
     msg(146, T("ГРУЗ ЗАКРЕПЛЁН", "CARGO SECURED"), GREEN);
-  else if (g->alert > 0 && d3(g->mx - g->x, g->my - g->y, g->mz - g->z) < 65)
-    msg(146, T("КОНТАКТ РЯДОМ", "CONTACT NEARBY"), RED);
+  else if (g->enemy[WALKER].alert > 0 && g->enemy[WALKER].range < 40 &&
+           (g->enemy[HUNTER].alert <= 0 ||
+            g->enemy[WALKER].range < g->enemy[HUNTER].range))
+    msg(146, T("ЦИКЛОП РЯДОМ", "GIANT NEARBY"), GOLD);
+  else if (g->enemy[HUNTER].alert > 0 && g->enemy[HUNTER].range < 55)
+    msg(146, T("ОХОТНИК РЯДОМ", "HUNTER NEARBY"), RED);
   else if (t == 3 && g->z == 0)
     msg(146, T("ПОДОЙДИТЕ К ЗОНЕ ПОДЪЁМА", "APPROACH THE PICKUP POINT"), GOLD);
   else if (bottom(g->x, g->y) - g->z < 3)
@@ -728,7 +700,7 @@ void game_draw(Game *g, uint32_t *fb) {
     rect(45, 28, 193, 131, RGB(46, 69, 67));
     rect(46, 29, 191, 129, BLACK);
     label(60, 37, "A B Y S S", 2, GREEN);
-    label(60, 62, T("НОЧНАЯ ВАХТА  0.3", "NIGHT WATCH   0.3"), 1, DIM);
+    label(60, 62, T("НОЧНАЯ ВАХТА  0.4", "NIGHT WATCH   0.4"), 1, DIM);
     const char *items[] = {T("ПОГРУЖЕНИЕ", "DIVE"), T("НАСТРОЙКИ", "SETTINGS"),
                            T("УПРАВЛЕНИЕ", "CONTROLS"), T("ВЫХОД", "QUIT")};
     for (int i = 0; i < 4; i++) {

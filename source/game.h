@@ -31,16 +31,33 @@ typedef struct {
   float x, y, z;
   int type, taken;
 } Object;
+enum { HUNTER, WALKER, COUNT_BEASTS };
+typedef struct {
+  float x, y, z, yaw, phase, alert, attack, cool, replan, wx, wy, goalX, goalY;
+  float noise, pan, aim, pace, range, crouch;
+  int patrol;
+} Beast;
 typedef struct {
   float x, y, z, heading, clock, launch, pitch, oxygen, battery, hull, elapsed,
-      ping, ping_cd, hit, alert, flash, notice;
+      ping, ping_cd, hit, flash, notice;
   int mode, lights, cargo, best, score, save_dirty, reason;
   float speed, heave, yaw, hold, lift, liftx, lifty, lifta, liftPitch;
   int en, menu, config_dirty, pending, back, quit;
   unsigned prev;
   Object obj[SZ];
-  float mx, my, mz;
+  Beast enemy[COUNT_BEASTS];
+  float gaze;
+  unsigned damage_event, foot_event;
+  int attacker;
 } Game;
+void enemies_init(Game *g);
+void enemies_step(Game *g, float dt, int pulse);
+int nav_free(int kind, float x, float y);
+int nav_line(int kind, float x, float y, float endx, float endy);
+int sight_clear(float x, float y, float z, float tx, float ty, float tz);
+float floor_depth(float x, float y);
+void enemies_draw(Game *g, uint32_t *frame, int horizon);
+extern unsigned short scene_depth[188][240];
 void game_init(Game *g, int best);
 void game_start(Game *g);
 void game_step(Game *g, unsigned held, float ax, float ay, float dt);

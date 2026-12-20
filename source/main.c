@@ -1,4 +1,5 @@
 #include "game.h"
+#include "sound.h"
 #include "video.h"
 #include <math.h>
 #include <pspaudio.h>
@@ -10,11 +11,12 @@
 #include <psprtc.h>
 #include <stdio.h>
 #include <string.h>
-PSP_MODULE_INFO("ABYSS03", PSP_MODULE_USER, 0, 3);
+PSP_MODULE_INFO("ABYSS04", PSP_MODULE_USER, 0, 4);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 static volatile int running = 1;
-static volatile int at_sea = 0, audio_mode = 0, audio_ping = 0,
-                    audio_impact = 0, audio_threat = 0;
+// The higher-priority audio thread snapshots only a completed buffer.
+static volatile Sound mixstate[2];
+static volatile unsigned front;
 static short samples[1024 * 2] __attribute__((aligned(64)));
 static int audio_thread(SceSize size, void *arg) {
   (void)size;
@@ -23,48 +25,10 @@ static int audio_thread(SceSize size, void *arg) {
       sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, 1024, PSP_AUDIO_FORMAT_STEREO);
   if (channel < 0)
     return 0;
-  float sine[256];
-  for (int i = 0; i < 256; i++)
-    sine[i] = sinf(i * 2 * PI / 256);
-  uint32_t phase1 = 0, phase2 = 0, phase3 = 0, noise = 4117;
-  float low = 0, pe = 0, ie = 0;
-  int lastp = 0, lasti = 0;
+  sound_init();
   while (running) {
-    int wind = at_sea;
-    int ping = audio_ping, impact = audio_impact,
-        active = audio_mode == MODE_PLAY, threat = audio_threat;
-    if (ping && !lastp)
-      pe = 1;
-    if (impact && !lasti)
-      ie = 1;
-    lastp = ping;
-    lasti = impact;
-    for (int i = 0; i < 1024; i++) {
-      phase1 += 3272380u;
-      phase2 += 5639977u;
-      phase3 += 72142050u;
-      noise = noise * 1664525u + 1013904223u;
-      float white = ((int)((noise >> 16) & 65535) - 32768) / 32768.f;
-      low = low * .97f + white * .03f;
-      float a = active ? (sine[phase1 >> 24] * 220 + sine[phase2 >> 24] * 160 +
-                          low * 1300)
-                       : 0;
-      if (wind && active)
-        a += .01f * wind *
-             (low * (2300 + 1100 * sine[(phase1 >> 24) / 8]) + white * 75 - a);
-      if (active && threat)
-        a += sine[phase2 >> 24] * 430;
-      if (active) {
-        a += sine[phase3 >> 24] * pe * 2400 + low * ie * 7200;
-        pe *= .99978f;
-        ie *= .9996f;
-      } else {
-        pe = ie = 0;
-      }
-      short v = (short)a;
-      samples[i * 2] = v;
-      samples[i * 2 + 1] = v;
-    }
+    Sound s = mixstate[front];
+    sound_mix(s, samples, 1024);
     sceKernelDcacheWritebackRange(samples, sizeof samples);
     if (sceAudioOutputBlocking(channel, PSP_AUDIO_VOLUME_MAX, samples) < 0)
       break;
@@ -160,11 +124,8 @@ int main(void) {
       }
       g.config_dirty = 0;
     }
-    at_sea = (int)(100.f * fminf(1.f, fmaxf(0.f, 1.5f - g.z)));
-    audio_mode = g.mode;
-    audio_ping = g.ping > 0;
-    audio_impact = g.flash > 0;
-    audio_threat = g.alert > 0 && g.z > 2;
+    mixstate[front ^ 1] = sound_read(&g);
+    front ^= 1;
     if (g.save_dirty) {
       f = fopen("abyss.sav", "wb");
       if (f) {
