@@ -1,0 +1,16 @@
+# Local game data
+*.sav
+VIDEO.TXT
+*.log
+
+# Intermediate PSP build and native test outputs
+*.o
+*.elf
+*.prx
+*.ppm
+PARAM.SFO
+**/source/EBOOT.PBP
+**/source/test
+__pycache__/
+*.pyc
+.DS_Store
