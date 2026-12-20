@@ -1,0 +1,6 @@
+set -e
+: "${PSPDEV:?Set PSPDEV to the PSP toolchain directory}"
+export PATH=$PSPDEV/bin:$PATH
+cd source
+make -j3
+cp EBOOT.PBP ../PSP/GAME/ABYSS02/

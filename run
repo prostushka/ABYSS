@@ -1,0 +1,3 @@
+export SDL_AUDIODRIVER=dummy
+"${PPSSPP_HEADLESS:-PPSSPPHeadless}" --graphics=software --memstick "$PWD" --timeout-emulated=${2:-18} --timeout-wall=35 --press="$(cat press)" --screenshot-at="$(for t in $1; do echo -n "$t:$PWD/f$t.png,"; done | sed 's/,$//')" --frame-stats --log "$PWD/PSP/GAME/ABYSS021/EBOOT.PBP" >./run.log 2>&1
+grep -E 'Frame stats|Exception|E\[|Screenshot saved' ./run.log|tail -18
