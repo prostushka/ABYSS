@@ -1,7 +1,30 @@
+#!/bin/sh
+# Replay the PSP controller trace against a clean memory stick.
 set -eu
+cd "$(dirname "$0")"
 export SDL_AUDIODRIVER=dummy
-dir="$PWD/PSP/GAME/$1"
-mkdir -p "$1"
-p=$(python3 -c 'print(",".join(str(float(i.split(":")[0])+1.65)+":"+i.split(":",1)[1] for i in open("press").read().split(",")))')
-"${PPSSPP_HEADLESS:-PPSSPPHeadless}" --graphics=software --memstick "$PWD" --timeout-emulated=75 --timeout-wall=65 --press="$p" --screenshot-at="$(for t in 0.9 2.3 3.3 12.65 15 28 49 71 74; do echo -n "$t:$PWD/$1/f$t.png,"; done | sed 's/,$//')" --frame-stats --log "$dir/EBOOT.PBP" >"./$1.log" 2>&1 || true
-cat "$dir/VIDEO.TXT"; grep -E 'Frame stats|E\[' ./$1.log|tail -8
+dir=$(mktemp -d)
+game="$dir/PSP/GAME/ABYSS03"
+mkdir -p "$game"
+cp PSP/GAME/ABYSS03/EBOOT.PBP "$game/"
+echo "Test output in $dir"
+shots=""
+for t in 1.7 5.5 6.3 7 9 100 103 123 135 143 154 157 176 183 186 190 193 197 199 201 204 206 210 213; do
+  shots="$shots$t:$dir/f$t.png,"
+done
+rc=0
+"${PPSSPP_HEADLESS:-PPSSPPHeadless}" --graphics=software --memstick "$dir" \
+  --timeout-emulated=214 --timeout-wall=180 --press="$(cat source/controls.txt)" \
+  --screenshot-at="${shots%,}" --frame-stats "$game/EBOOT.PBP" >"$dir/out.log" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ] && ! grep -q 'TIMEOUT (emulated)' "$dir/out.log"; then
+  tail -20 "$dir/out.log"
+  exit "$rc"
+fi
+cat "$game/VIDEO.TXT"
+grep 'Frame stats' "$dir/out.log"
+test -s "$dir/f213.png"
+test -s "$game/abyss.sav" && grep -Eq '^[1-9][0-9]*$' "$game/abyss.sav" || {
+  echo "No win recorded. Inspect screenshots and input timing."
+  exit 1
+}
+echo "Best score $(cat "$game/abyss.sav")"

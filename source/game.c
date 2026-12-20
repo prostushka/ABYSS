@@ -18,7 +18,7 @@ static float rng(int n) {
   return ((x >> 22) ^ x) % 10000 / 10000.0f;
 }
 extern const unsigned short terrain[];
-extern const uint32_t dashboard[], port[];
+extern const uint32_t dashboard[];
 extern const unsigned char glyph[];
 static int bottom(float x, float y) {
   return terrain[((int)(y + 512)) * 1024 + (int)(x + 512)] & 511;
@@ -30,10 +30,12 @@ void game_init(Game *g, int best) {
   g->mode = MODE_TITLE;
 }
 void game_start(Game *g) {
-  int best = g->best;
+  int best = g->best, en = g->en, dirty = g->config_dirty;
   unsigned prev = g->prev;
   memset(g, 0, sizeof(*g));
   g->best = best;
+  g->en = en;
+  g->config_dirty = dirty;
   g->prev = prev;
   g->mode = MODE_PLAY;
   g->z = -4;
@@ -51,16 +53,57 @@ void game_start(Game *g) {
   g->mz = 61;
   g->notice = 5;
 }
+static float approach(float speed, float target, float delta) {
+  return speed + clamp(target - speed, -delta, delta);
+}
+static float ease(float t) {
+  t = clamp(t, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+static void title(Game *g) {
+  game_start(g);
+  g->mode = MODE_TITLE;
+}
+static void settings(Game *g) {
+  g->back = g->mode;
+  g->pending = g->en;
+  g->mode = MODE_SETTINGS;
+}
 void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
   unsigned p = held & ~g->prev;
   g->prev = held;
   dt = clamp(dt, 0, .1f);
+  if (g->mode == MODE_SETTINGS) {
+    if (p & (LEFT | RIGHT | UP | DOWN))
+      g->pending ^= 1;
+    if (p & COLLECT) {
+      g->en = g->pending;
+      g->config_dirty = 1;
+      g->mode = g->back;
+    } else if (p & CANCEL)
+      g->mode = g->back;
+    return;
+  }
   if (g->mode == MODE_TITLE) {
     g->clock += dt;
-    if (p & (START | COLLECT))
-      game_start(g);
-    else if (p & SONAR)
+    if (p & UP)
+      g->menu = (g->menu + 3) % 4;
+    if (p & DOWN)
+      g->menu = (g->menu + 1) % 4;
+    if (p & SONAR)
       g->mode = MODE_HELP;
+    else if (p & LIGHT)
+      settings(g);
+    else if (p & (START | COLLECT)) {
+      if (g->menu == 0)
+        game_start(g);
+      else if (g->menu == 1)
+        settings(g);
+      else if (g->menu == 2)
+        g->mode = MODE_HELP;
+      else
+        g->quit = 1;
+    }
     return;
   }
   if (g->mode == MODE_HELP) {
@@ -69,15 +112,8 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
     return;
   }
   if (g->mode == MODE_WIN || g->mode == MODE_LOSE) {
-    if (g->mode == MODE_WIN && g->launch > 0) {
-      g->clock += dt;
-      g->launch = maxf(0, g->launch - dt * 1.5f);
-      return;
-    }
-    if (p & (START | COLLECT)) {
-      game_start(g);
-      g->mode = MODE_TITLE;
-    }
+    if (p & (START | COLLECT))
+      title(g);
     return;
   }
   if (p & START) {
@@ -85,18 +121,40 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
     return;
   }
   if (g->mode == MODE_PAUSE) {
-    if (p & CANCEL) {
-      game_start(g);
-      g->mode = MODE_TITLE;
-    }
+    if (p & CANCEL)
+      title(g);
+    else if (p & LIGHT)
+      settings(g);
     return;
   }
   g->clock += dt;
-  if (g->launch < 3) {
-    if (g->launch == 0 && !(p & (DIVE | COLLECT)))
+  if (g->lift > 0) {
+    g->lift += dt;
+    // Ease the slings toward the launch point before lifting the cabin.
+    float a = 1 - ease(g->lift / 3.8f);
+    g->x = g->liftx * a;
+    g->y = g->lifty * a;
+    g->heading = g->lifta * a;
+    if (g->heading < 0)
+      g->heading += 2 * PI;
+    g->pitch = g->liftPitch * a;
+    g->z = -4 * ease((g->lift - 1.6f) / 4.3f);
+    if (g->lift >= 6.3f) {
+      g->mode = MODE_WIN;
+      g->lift = 0;
+      g->score = (int)(g->oxygen * 5 + g->hull * 3 + g->battery * 2);
+      if (g->score > g->best) {
+        g->best = g->score;
+        g->save_dirty = 1;
+      }
+    }
+    return;
+  }
+  if (g->launch < LOWER) {
+    if (!g->launch && !(p & (DIVE | COLLECT)))
       return;
-    g->launch += dt;
-    g->z = -4 + g->launch * 2;
+    g->launch = minf(g->launch + dt, LOWER);
+    g->z = -4 + 8 * ease(g->launch / LOWER);
     return;
   }
   if (p & LOOK)
@@ -122,19 +180,29 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
   float turn = clamp(ax + (!!(held & RIGHT)) - (!!(held & LEFT)), -1, 1),
         move = clamp(-ay + (!!(held & UP)) - (!!(held & DOWN)), -1, 1),
         vert = (!!(held & DIVE)) - (!!(held & RISE));
-  g->heading += turn * dt * 1.45f;
-  while (g->heading < 0)
+  // Full stick to cruise speed in 2.4 s. The same ramp brings the boat to rest.
+  g->speed = approach(g->speed, move, dt / 2.4f);
+  g->heave = approach(g->heave, vert, dt / 2.4f);
+  // A shorter helm response keeps small heading corrections possible.
+  g->yaw = approach(g->yaw, turn, dt / .38f);
+  g->heading += g->yaw * dt * (1.45f / 1.5f);
+  if (g->heading < 0)
     g->heading += 2 * PI;
-  while (g->heading >= 2 * PI)
+  if (g->heading >= 2 * PI)
     g->heading -= 2 * PI;
-  float vel = move * 13.0f * (g->battery > .1f ? 1 : .55f);
-  float nx = clamp(g->x + sinf(g->heading) * vel * dt, -500, 500),
-        ny = clamp(g->y + cosf(g->heading) * vel * dt, -500, 500);
-  if (bottom(nx, ny) >= g->z - 1) {
+  float vel = g->speed * (13.f / 1.5f) * (g->battery > .1f ? 1 : .55f);
+  float nx = clamp(g->x + sinf(g->heading) * vel * dt, -500, 500);
+  float ny = clamp(g->y + cosf(g->heading) * vel * dt, -500, 500);
+  if (bottom(nx, ny) >= g->z - 1 && !(g->z < 3.6f && ship_inside(nx, ny))) {
     g->x = nx;
     g->y = ny;
-  }
-  g->z = clamp(g->z + vert * dt * 9, 0, minf(300, bottom(g->x, g->y) - 2));
+  } else
+    g->speed = 0;
+  float cap = minf(300, bottom(g->x, g->y) - 2),
+        floorZ = ship_inside(g->x, g->y) ? 3.6f : 0;
+  g->z = clamp(g->z + g->heave * dt * 6, floorZ, cap);
+  if (g->z <= floorZ || g->z >= cap)
+    g->heave = 0;
   if (p & COLLECT)
     for (int i = 0; i < ART; i++)
       if (!g->obj[i].taken && dist(g, &g->obj[i]) < 16) {
@@ -143,13 +211,19 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
         g->notice = 2;
         break;
       }
-  if (g->cargo == ART && g->z == 0 && g->x * g->x + g->y * g->y <= 100) {
-    g->mode = MODE_WIN;
-    g->score = (int)(g->oxygen * 5 + g->hull * 3 + g->battery * 2);
-    if (g->score > g->best) {
-      g->best = g->score;
-      g->save_dirty = 1;
-    }
+  int near = g->cargo == ART && g->z == 0 && g->x * g->x + g->y * g->y <= 100;
+  if (near && !move && !turn && vert <= 0 && fabsf(g->speed) < .012f &&
+      fabsf(g->yaw) < .012f)
+    g->hold += dt;
+  else
+    g->hold = 0;
+  if (g->hold >= 5 - .0001f && g->oxygen > 0 && g->hull > 0) {
+    g->lift = .001f;
+    g->liftx = g->x;
+    g->lifty = g->y;
+    g->lifta = g->heading > PI ? g->heading - 2 * PI : g->heading;
+    g->liftPitch = g->pitch;
+    g->speed = g->yaw = g->heave = 0;
     return;
   }
   // A light- and noise-sensitive hunter: it follows activity and loses track in
@@ -157,7 +231,7 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
   float dx = g->x - g->mx, dy = g->y - g->my, dz = g->z - g->mz,
         md = d3(dx, dy, dz);
   g->alert = maxf(0, g->alert - dt);
-  if ((g->lights && md < 78) || (fabsf(move) > .5f && md < 38))
+  if ((g->lights && md < 78) || (fabsf(g->speed) > .5f && md < 38))
     g->alert = maxf(g->alert, 2.5f);
   float targetx = g->x, targety = g->y, targetz = g->z;
   float speed = g->alert > 0 ? 11.4f : 4;
@@ -172,7 +246,7 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
   g->my += vy / d * speed * dt;
   g->mz += vz / d * speed * dt;
   g->mz = clamp(g->mz, 4, bottom(g->mx, g->my) - 2);
-  if (md < 10 && g->hit <= 0 && g->alert > 0) {
+  if (g->z > 1 && md < 10 && g->hit <= 0 && g->alert > 0) {
     g->hull = maxf(0, g->hull - 26);
     g->hit = 4;
     g->flash = .65f;
@@ -332,7 +406,7 @@ static int label(int x, int y, const char *s, int k, uint32_t c) {
     unsigned a = (unsigned char)*s++;
     if (a == 208 || a == 209) {
       unsigned b = (unsigned char)*s++;
-      a = a == 208 ? b + 48 : b + 112;
+      a = a == 208 ? (b == 129 ? 168 : b + 48) : (b == 145 ? 184 : b + 112);
     }
     if (x >= 0)
       for (int j = 0; j < 12; j++) {
@@ -489,48 +563,6 @@ static void ocean(Game *g) {
       rect(x - 1, y - r * 2 - 4, 3, 2, GOLD);
   }
 }
-extern const uint32_t sea[];
-static void surface(Game *g) {
-  float distance = sqrtf(g->x * g->x + g->y * g->y);
-  int crane = g->launch < 3 || distance <= 10;
-  int offset = crane ? 0 : (int)(g->heading * 480 / (2 * PI)) % 480;
-  int shift = (int)(2 * sinf(g->clock * 1.6f) + g->launch * 3);
-  for (int j = 0; j < 190; j++) {
-    int y = j + shift + 3;
-    const uint32_t *src = (crane ? port : sea) + y * 480;
-    uint32_t *p = F + j * STRIDE;
-    int dx = offset;
-    if (y > 113) {
-      int wave = (int)(sinf(y * 1.3f + g->clock * 2) * 4);
-      dx = (dx + wave + 480) % 480;
-    }
-    memcpy(p, src + dx, (480 - dx) * 4);
-    if (dx)
-      memcpy(p + 480 - dx, src, dx * 4);
-    if (crane && y > 113) {
-      memcpy(p, src, 225 * 4);
-      memcpy(p + 434, src + 434, 46 * 4);
-    }
-  }
-  if (!crane && distance < 100) {
-    float dz = -g->x * sinf(g->heading) - g->y * cosf(g->heading);
-    if (dz > 1) {
-      int x = 240 +
-              220 * (-g->x * cosf(g->heading) + g->y * sinf(g->heading)) / dz,
-          r = clamp(850 / dz, 6, 82), y = 112 - shift + 220 / dz / 2;
-      rect(x - r, y - r / 3, 2 * r, r / 3, RGB(14, 22, 28));
-      rect(x - r / 2, y - r * 2 / 3, r, r / 3, RGB(44, 55, 64));
-      for (int i = -2; i <= 2; i++)
-        rect(x + i * r / 5, y - r / 2, 2, 2, GOLD);
-      line(x, y - r, x, y - r / 2, DIM);
-    }
-  }
-  if (g->mode == MODE_PLAY && g->launch < 3 && g->z > -1)
-    for (int x = 0; x < 480; x++) {
-      int y = 125 - 78 * (g->z + 1) + 4 * sinf(x * .1f + g->clock * 3);
-      rect(x, y, 1, 190 - y, RGB(10, 30, 39));
-    }
-}
 static void radar(Game *g) {
   int x = 240, y = 222;
   float a = g->clock * 1.7f;
@@ -548,7 +580,7 @@ static void radar(Game *g) {
     ring(x, y, r, r, GREEN);
   }
   disk(x, y, 2, 2, GREEN);
-  if (g->launch < 3)
+  if (g->launch < LOWER)
     return;
   float sn = sinf(g->heading), cs = cosf(g->heading);
   for (int i = 0; i < 5; i++) {
@@ -563,6 +595,7 @@ static void radar(Game *g) {
       disk(x + u, y + v, 2, 2, i == 4 ? RED : i == 3 ? 0xffffda92 : GOLD);
   }
 }
+#define T(ru, enText) (g->en ? (enText) : (ru))
 static void cockpit(Game *g) {
   for (int y = 0; y < 272; y++) {
     const uint32_t *p = dashboard + 480 * y;
@@ -572,18 +605,18 @@ static void cockpit(Game *g) {
       continue;
     }
     for (int x = 0; x < 34; x++) {
-      if (p[x])
+      if (p[x] || x < 11 || x + y < 31)
         q[x] = p[x];
-      if (p[479 - x])
+      if (p[479 - x] || x < 11 || x + y < 31)
         q[479 - x] = p[479 - x];
     }
     if (y >= 168)
       for (int x = 186; x < 295; x++)
-        if (p[x])
+        if (p[x] || x < 11 || x + y < 31)
           q[x] = p[x];
   }
   float v[] = {g->oxygen, g->battery, g->hull};
-  const char *names[] = {"O2", "АКБ", "КОРП"};
+  const char *names[] = {"O2", T("АКБ", "BAT"), T("КОРП", "HULL")};
   for (int i = 0; i < 3; i++) {
     int y = 205 + i * 18;
     uint32_t c = v[i] < 25 ? RED : GREEN;
@@ -597,24 +630,29 @@ static void cockpit(Game *g) {
   }
   radar(g);
   char b[80];
-  snprintf(b, 80, "ГЛУБИНА  %03d М", (int)maxf(0, g->z));
+  snprintf(b, 80, T("ГЛУБИНА  %03d М", "DEPTH    %03d M"), (int)maxf(0, g->z));
   label(324, 204, b, 1, GREEN);
-  snprintf(b, 80, "КУРС     %03d", (int)(g->heading * 180 / PI));
+  snprintf(b, 80, T("КУРС     %03d", "HEADING  %03d"),
+           (int)(g->heading * 180 / PI));
   label(324, 222, b, 1, GREEN);
   ring(423, 225, 2, 2, GREEN);
-  snprintf(b, 80, "ГРУЗ      %d/3", g->cargo);
+  snprintf(b, 80, T("ГРУЗ      %d/3", "CARGO     %d/3"), g->cargo);
   label(324, 240, b, 1, g->cargo ? GOLD : DIM);
 }
 static void hud(Game *g) {
-  if (!g->launch) {
-    msg(148, "L  СПУСК НА ВОДУ", GOLD);
+  if (g->lift > 0) {
+    msg(141, T("ПОДЪЁМ НА БОРТ", "HOISTING"), GREEN);
     return;
   }
-  if (g->launch < 3)
+  if (!g->launch) {
+    msg(146, T("L   СПУСК НА ВОДУ", "L   LOWER INTO WATER"), GOLD);
+    return;
+  }
+  if (g->launch < LOWER)
     return;
   int t = 3;
   float d = 9999;
-  for (int i = 0; i < 3; i++)
+  for (int i = 0; i < ART; i++)
     if (!g->obj[i].taken && dist(g, g->obj + i) < d) {
       t = i;
       d = dist(g, g->obj + i);
@@ -628,7 +666,8 @@ static void hud(Game *g) {
     turn += 2 * PI;
   char b[130];
   int range = (int)ceilf(sqrtf(dx * dx + dy * dy));
-  snprintf(b, sizeof b, "%s  %s%03d  %d М  /  %d М", t == 3 ? "СУДНО" : "ЦЕЛЬ",
+  snprintf(b, sizeof b, T("%s  %s%03d  %d М / %d М", "%s  %s%03d  %d M / %d M"),
+           t == 3 ? T("СУДНО", "SHIP") : T("ЦЕЛЬ", "TARGET"),
            range < 4      ? "="
            : turn < -.045 ? "<"
            : turn > .045  ? ">"
@@ -636,24 +675,37 @@ static void hud(Game *g) {
            (int)fabsf(turn * 180 / PI), range, (int)o->z);
   msg(20, b, t == 3 ? GREEN : GOLD);
   if (t < 3 && d < 16)
-    msg(147, "X  ПОДНЯТЬ АРТЕФАКТ", GOLD);
+    msg(146, T("X  ПОДНЯТЬ АРТЕФАКТ", "X  RECOVER ARTIFACT"), GOLD);
+  else if (g->hold > 0) {
+    snprintf(b, sizeof b, T("ПОДЪЁМ ЧЕРЕЗ %d С", "HOIST IN %d S"),
+             (int)ceilf(5 - g->hold));
+    msg(132, b, GOLD);
+    rect(162, 148, 156, 9, BLACK);
+    rect(165, 151, 150, 3, RGB(56, 50, 42));
+    rect(165, 151, (int)(30 * g->hold), 3, GOLD);
+  } else if (ship_inside(g->x, g->y) && g->z < 4)
+    msg(146, T("ПОД КОРПУСОМ   ОТОЙДИТЕ", "UNDER HULL   MOVE CLEAR"), GOLD);
   else if (t == 3 && range <= 10)
-    msg(147, "R  ВСПЛЫТЬ У СУДНА", GREEN);
+    msg(146,
+        g->z == 0 ? T("ОСТАНОВИТЕСЬ НА 5 С", "HOLD STILL FOR 5 S")
+                  : T("R  ВСПЛЫТЬ У СУДНА", "R  SURFACE FOR PICKUP"),
+        GREEN);
   else if (g->flash > 0)
-    msg(147, "УДАР ПО КОРПУСУ", RED);
+    msg(146, T("УДАР ПО КОРПУСУ", "HULL IMPACT"), RED);
   else if (g->notice > 0 && g->cargo)
-    msg(147, "ГРУЗ ЗАКРЕПЛЕН", GREEN);
+    msg(146, T("ГРУЗ ЗАКРЕПЛЁН", "CARGO SECURED"), GREEN);
   else if (g->alert > 0 && d3(g->mx - g->x, g->my - g->y, g->mz - g->z) < 65)
-    msg(147, "КОНТАКТ РЯДОМ", RED);
-  else if (g->z == 0 && t == 3)
-    msg(147, "ПОДОЙДИТЕ К СУДНУ НА 10 М", GOLD);
+    msg(146, T("КОНТАКТ РЯДОМ", "CONTACT NEARBY"), RED);
+  else if (t == 3 && g->z == 0)
+    msg(146, T("ПОДОЙДИТЕ К ЗОНЕ ПОДЪЁМА", "APPROACH THE PICKUP POINT"), GOLD);
   else if (bottom(g->x, g->y) - g->z < 3)
-    msg(147, "ДНО   R  ВЫШЕ", GOLD);
-  label(24, 163, g->lights ? "СВЕТ +" : "СВЕТ -", 1, DIM);
-  label(392, 163, g->ping_cd > 0 ? "ЗАРЯД" : "СОНАР", 1,
+    msg(146, T("ДНО   R ВЫШЕ", "SEABED   R ASCEND"), GOLD);
+  label(24, 163, g->lights ? T("СВЕТ +", "LAMP +") : T("СВЕТ -", "LAMP -"), 1,
+        DIM);
+  label(392, 163, g->ping_cd > 0 ? T("ЗАРЯД", "WAIT") : T("СОНАР", "SONAR"), 1,
         g->ping_cd > 0 ? GOLD : GREEN);
   if (g->hull < 30 && ((int)(g->clock * 2) & 1))
-    label(335, 181, "! КОРПУС !", 1, RED);
+    label(335, 179, T("! КОРПУС !", "! HULL !"), 1, RED);
   if (g->flash > 0) {
     rect(12, 35, 3, 118, RED);
     rect(465, 35, 3, 118, RED);
@@ -662,65 +714,76 @@ static void hud(Game *g) {
 void game_draw(Game *g, uint32_t *fb) {
   F = fb;
   clip_y = 190;
-  if (g->launch < 3 || g->z == 0)
-    surface(g);
-  else
+  if (g->z > 0.15f || g->pitch > 0)
     ocean(g);
+  if (g->z < 39)
+    ship_view(g, fb);
   clip_y = H;
   cockpit(g);
-  if (g->mode == MODE_WIN && g->launch > 0) {
-    msg(147, "ПОДЪЕМ НА БОРТ", GREEN);
-    return;
-  }
   if (g->mode == MODE_PLAY) {
     hud(g);
     return;
   }
   if (g->mode == MODE_TITLE) {
-    rect(120, 51, 202, 45, BLACK);
-    rect(120, 51, 2, 45, GREEN);
-    label(133, 55, "A B Y S S", 2, GREEN);
-    label(134, 81, "НОЧНАЯ ВАХТА 0.2.1", 1, DIM);
-    msg(115, "X   НАЧАТЬ ПОГРУЖЕНИЕ", GOLD);
-    msg(140, "ТРЕУГОЛЬНИК   УПРАВЛЕНИЕ", DIM);
+    rect(45, 28, 193, 131, RGB(46, 69, 67));
+    rect(46, 29, 191, 129, BLACK);
+    label(60, 37, "A B Y S S", 2, GREEN);
+    label(60, 62, T("НОЧНАЯ ВАХТА  0.3", "NIGHT WATCH   0.3"), 1, DIM);
+    const char *items[] = {T("ПОГРУЖЕНИЕ", "DIVE"), T("НАСТРОЙКИ", "SETTINGS"),
+                           T("УПРАВЛЕНИЕ", "CONTROLS"), T("ВЫХОД", "QUIT")};
+    for (int i = 0; i < 4; i++) {
+      int y = 83 + 17 * i;
+      if (g->menu == i) {
+        rect(51, y - 2, 181, 16, RGB(27, 46, 43));
+        label(60, y, ">", 1, GOLD);
+      }
+      label(76, y, items[i], 1, g->menu == i ? GOLD : GREEN);
+    }
     return;
   }
   rect(59, 25, 362, 140, DIM);
   rect(60, 26, 360, 138, BLACK);
-  if (g->mode == MODE_HELP) {
-    mid(33, "УПРАВЛЕНИЕ", 1, GOLD);
-    mid(52, "СТИК / СТРЕЛКИ   ХОД И ПОВОРОТ", 1, GREEN);
-    mid(68, "L / R   ГЛУБЖЕ / ВЫШЕ", 1, GREEN);
-    mid(84, "КВАДРАТ   СВЕТ     ТРЕУГОЛЬНИК   СОНАР", 1, GREEN);
-    mid(100, "SELECT   НАКЛОН КАМЕРЫ", 1, GREEN);
-    mid(116, "X   ПОДНЯТЬ ГРУЗ    START   ПАУЗА", 1, GREEN);
-    mid(142, "X   НАЗАД", 1, GOLD);
-  }
-  if (g->mode == MODE_PAUSE) {
-    mid(48, "ПАУЗА", 2, GREEN);
-    mid(94, "START   ПРОДОЛЖИТЬ", 1, GOLD);
-    mid(119, "КРУГ   ПОКИНУТЬ МИССИЮ", 1, DIM);
-  }
-  if (g->mode == MODE_WIN || g->mode == MODE_LOSE) {
+  if (g->mode == MODE_SETTINGS) {
+    mid(38, T("НАСТРОЙКИ", "SETTINGS"), 2, GREEN);
+    mid(75, T("ЯЗЫК / LANGUAGE", "LANGUAGE / ЯЗЫК"), 1, DIM);
+    mid(95, g->pending ? "< ENGLISH >" : "< РУССКИЙ >", 2, GOLD);
+    mid(136, T("X  ПРИМЕНИТЬ      O  НАЗАД", "X  APPLY      O  BACK"), 1,
+        GREEN);
+  } else if (g->mode == MODE_HELP) {
+    mid(33, T("УПРАВЛЕНИЕ", "CONTROLS"), 1, GOLD);
+    mid(52,
+        T("СТИК / СТРЕЛКИ   ХОД И ПОВОРОТ", "STICK / D-PAD   MOVE AND STEER"),
+        1, GREEN);
+    mid(68, T("L / R   ГЛУБЖЕ / ВЫШЕ", "L / R   DIVE / ASCEND"), 1, GREEN);
+    mid(84,
+        T("КВАДРАТ   СВЕТ     ТРЕУГОЛЬНИК   СОНАР",
+          "SQUARE   LAMP     TRIANGLE   SONAR"),
+        1, GREEN);
+    mid(100, T("SELECT   НАКЛОН КАМЕРЫ", "SELECT   CAMERA TILT"), 1, GREEN);
+    mid(116,
+        T("X   ПОДНЯТЬ ГРУЗ    START   ПАУЗА",
+          "X   RECOVER CARGO    START   PAUSE"),
+        1, GREEN);
+    mid(142, T("X   НАЗАД", "X   BACK"), 1, GOLD);
+  } else if (g->mode == MODE_PAUSE) {
+    mid(43, T("ПАУЗА", "PAUSED"), 2, GREEN);
+    mid(83, T("START   ПРОДОЛЖИТЬ", "START   RESUME"), 1, GOLD);
+    mid(105, T("КВАДРАТ   НАСТРОЙКИ", "SQUARE   SETTINGS"), 1, GREEN);
+    mid(127, T("КРУГ   ПОКИНУТЬ МИССИЮ", "CIRCLE   ABANDON DIVE"), 1, DIM);
+  } else {
+    int win = g->mode == MODE_WIN;
     char b[80];
-    mid(49, g->mode == MODE_WIN ? "ВЫ НА БОРТУ" : "СИГНАЛ ПОТЕРЯН", 2,
-        g->mode == MODE_WIN ? GREEN : RED);
-    snprintf(b, 80, "ОЧКИ %d    РЕКОРД %d", g->score, g->best);
+    mid(49,
+        win ? T("ВЫ НА БОРТУ", "BACK ON BOARD")
+            : T("СИГНАЛ ПОТЕРЯН", "SIGNAL LOST"),
+        2, win ? GREEN : RED);
+    snprintf(b, sizeof b, T("ОЧКИ %d    РЕКОРД %d", "SCORE %d    BEST %d"),
+             g->score, g->best);
     mid(93,
-        g->mode == MODE_WIN ? b
-        : g->reason         ? "КОРПУС РАЗРУШЕН"
-                            : "КИСЛОРОД ИСЧЕРПАН",
+        win         ? b
+        : g->reason ? T("КОРПУС РАЗРУШЕН", "HULL BREACHED")
+                    : T("КИСЛОРОД ИСЧЕРПАН", "OXYGEN DEPLETED"),
         1, GOLD);
-    mid(134, "X   В МЕНЮ", 1, DIM);
+    mid(134, T("X   В МЕНЮ", "X   MAIN MENU"), 1, DIM);
   }
-}
-
-void display_test(uint32_t *fb, const char* driver) {
-  F=fb; clip_y=H;
-  rect(0,0,W,H,RGB(14,32,42));
-  mid(40,"A B Y S S",3,GREEN);
-  mid(94,"ПРОВЕРКА ЭКРАНА",2,0xffffffff);
-  uint32_t colors[]={RGB(251,77,64),RGB(85,233,114),RGB(60,144,255),RGB(250,250,250)};
-  for(int i=0;i<4;i++)rect(60+i*90,141,87,46,colors[i]);
-  mid(207,driver,1,0xffffffff);
 }

@@ -1,9 +1,7 @@
 #!/bin/sh
 set -eu
-mkdir -p ../PSP/GAME/ABYSS021 ../PSP/GAME/ABYSS16
+cd "$(dirname "$0")"
+mkdir -p ../PSP/GAME/ABYSS03
 make clean
 make -j2
-cp EBOOT.PBP ../PSP/GAME/ABYSS021/
-make clean
-make LCD16=1 -j2
-cp EBOOT.PBP ../PSP/GAME/ABYSS16/
+cp EBOOT.PBP ../PSP/GAME/ABYSS03/

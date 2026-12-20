@@ -10,7 +10,7 @@
 #include <psprtc.h>
 #include <stdio.h>
 #include <string.h>
-PSP_MODULE_INFO("ABYSS021", PSP_MODULE_USER, 0, 3);
+PSP_MODULE_INFO("ABYSS03", PSP_MODULE_USER, 0, 3);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 static volatile int running = 1;
 static volatile int at_sea = 0, audio_mode = 0, audio_ping = 0,
@@ -50,7 +50,8 @@ static int audio_thread(SceSize size, void *arg) {
                           low * 1300)
                        : 0;
       if (wind && active)
-        a = low * (2300 + 1100 * sine[(phase1 >> 24) / 8]) + white * 75;
+        a += .01f * wind *
+             (low * (2300 + 1100 * sine[(phase1 >> 24) / 8]) + white * 75 - a);
       if (active && threat)
         a += sine[phase2 >> 24] * 430;
       if (active) {
@@ -122,13 +123,6 @@ int main(void) {
   scePowerSetClockFrequency(333, 333, 166);
   sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
   video_init();
-#ifdef LCD16
-  display_test(pixels,"ABYSS 0.2.1    LCD16");
-#else
-  display_test(pixels,"ABYSS 0.2.1    GU32");
-#endif
-  video_show();
-  for(int i=0;i<92 && running;i++) sceDisplayWaitVblankStart();
   int best = 0;
   FILE *f = fopen("abyss.sav", "rb");
   if (f) {
@@ -138,7 +132,12 @@ int main(void) {
   }
   Game g;
   game_init(&g, best);
-  int logged=0;
+  f = fopen("language.cfg", "rb");
+  if (f) {
+    g.en = fgetc(f) == '1';
+    fclose(f);
+  }
+  int logged = 0;
   uint64_t prev, now;
   sceRtcGetCurrentTick(&prev);
   unsigned res = sceRtcGetTickResolution();
@@ -151,7 +150,17 @@ int main(void) {
     float dt = (float)(now - prev) / res;
     prev = now;
     game_step(&g, input(k.Buttons), analog(k.Lx), analog(k.Ly), dt);
-    at_sea = g.z <= 0;
+    if (g.quit)
+      break;
+    if (g.config_dirty) {
+      f = fopen("language.cfg", "wb");
+      if (f) {
+        fputc(g.en ? '1' : '0', f);
+        fclose(f);
+      }
+      g.config_dirty = 0;
+    }
+    at_sea = (int)(100.f * fminf(1.f, fmaxf(0.f, 1.5f - g.z)));
     audio_mode = g.mode;
     audio_ping = g.ping > 0;
     audio_impact = g.flash > 0;
@@ -164,9 +173,10 @@ int main(void) {
         g.save_dirty = 0;
       }
     }
-    game_draw(&g,pixels);
+    game_draw(&g, pixels);
     video_show();
-    if(++logged==8) video_log_menu();
+    if (++logged == 8)
+      video_log_menu();
   }
   video_shutdown();
   sceKernelExitGame();

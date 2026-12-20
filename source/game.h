@@ -19,6 +19,8 @@
 #define SZ 8
 #define ART 3
 #define PI 3.14159265358979323846f
+#define MODE_SETTINGS 6
+#define LOWER 7.0f
 #define MODE_TITLE 0
 #define MODE_PLAY 1
 #define MODE_PAUSE 2
@@ -33,6 +35,8 @@ typedef struct {
   float x, y, z, heading, clock, launch, pitch, oxygen, battery, hull, elapsed,
       ping, ping_cd, hit, alert, flash, notice;
   int mode, lights, cargo, best, score, save_dirty, reason;
+  float speed, heave, yaw, hold, lift, liftx, lifty, lifta, liftPitch;
+  int en, menu, config_dirty, pending, back, quit;
   unsigned prev;
   Object obj[SZ];
   float mx, my, mz;
@@ -40,6 +44,7 @@ typedef struct {
 void game_init(Game *g, int best);
 void game_start(Game *g);
 void game_step(Game *g, unsigned held, float ax, float ay, float dt);
-void display_test(uint32_t *fb,const char *driver);
+int ship_inside(float x, float y);
+void ship_view(Game *g, uint32_t *fb);
 void game_draw(Game *g, uint32_t *fb);
 #endif

@@ -6,9 +6,6 @@ terrain:
 .global dashboard
 dashboard:
 .incbin "panel.bin"
-.global port
-port:
-.incbin "port.bin"
 .global glyph
 glyph:
 .incbin "font.bin"

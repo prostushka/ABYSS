@@ -1,0 +1,7 @@
+set -eu
+export SDL_AUDIODRIVER=dummy
+dir="$PWD/PSP/GAME/$1"
+mkdir -p "$1"
+p=$(python3 -c 'print(",".join(str(float(i.split(":")[0])+1.65)+":"+i.split(":",1)[1] for i in open("press").read().split(",")))')
+"${PPSSPP_HEADLESS:-PPSSPPHeadless}" --graphics=software --memstick "$PWD" --timeout-emulated=75 --timeout-wall=65 --press="$p" --screenshot-at="$(for t in 0.9 2.3 3.3 12.65 15 28 49 71 74; do echo -n "$t:$PWD/$1/f$t.png,"; done | sed 's/,$//')" --frame-stats --log "$dir/EBOOT.PBP" >"./$1.log" 2>&1 || true
+cat "$dir/VIDEO.TXT"; grep -E 'Frame stats|E\[' ./$1.log|tail -8

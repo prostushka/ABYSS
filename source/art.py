@@ -53,31 +53,6 @@ for y in range(112,272):
   if abs(x-357)<R(10,30)+(y-112)*.32 and R(3):v=R(48,180)
   box(x,y,R(2,14),R(1,4),(v,v+10,v+23))
 save("sea",im)
-for i in range(2):
- x=14+i*81;y=54+i*18
- box(x,y,79,64,'#252d34');box(x,y,80,3,'#626464')
- for j in range(7):
-  box(x+5+j*10,y+6,7,10,'#101720' if R(4)==0 else '#fdc477')
-  box(x+5+j*10,y+6,7,3,'#ffe5ae')
- for j in range(6):box(x+7+j*12,y+25,5,6,'#0a1017')
- for j in range(4):line((x+14+j*14,y),(x+14+j*14,y-R(6,23)),'#41474c',2)
-box(0,86,67,62,'#151921');box(0,86,67,3,'#595854')
-for j in range(4):box(9+j*14,94,10,12,'#ffc075')
-for j in range(24):box(j*9,99,2,13,'#595953')
-box(0,98,216,2,'#53565b')
-d.polygon([(0,110),(221,106),(197,137),(0,185)],'#662e27')
-d.polygon([(0,110),(222,105),(198,132),(0,172)],'#19232d')
-line((0,111),(221,106),'#8f7662',2)
-for j in range(13):
- x=j*16;dot(x,126-j,3,'#040c11')
- if j%4==0:dot(x,126-j,2,'#e69a54')
-for j in range(180):
- x=R(194);y=R(110,129);box(x,y,2,R(3,10),'#202934')
-line((8,67),(197,4),'#101318',17);line((8,63),(197,0),'#4b4d4b',3)
-box(37,0,9,192,'#0a1014');box(441,0,8,192,'#0a1014')
-for y in range(0,187,6):
- for x in [37,441]:line((x,y+3),(x+6,y),'#3a4042',2)
-save('port',im)
 # Cyrillic 8x12 mask
 f=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf',13)
 with open('font.bin','wb') as out:

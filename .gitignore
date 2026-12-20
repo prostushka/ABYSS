@@ -1,5 +1,6 @@
 # Local game data
 *.sav
+language.cfg
 VIDEO.TXT
 *.log
 
