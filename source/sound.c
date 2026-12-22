@@ -15,11 +15,29 @@ typedef struct {
 } Track;
 static Track tracks[TRACKS];
 static Sound last;
+// Signed mono samples at 11025 Hz. The high-priority audio thread owns
+// the read cursor, gameplay only publishes small integer transmission IDs.
+extern const struct {
+  uint32_t length[TX_COUNT * 2];
+  int8_t pcm[];
+} radio_data;
+static const int8_t *voice;
+static unsigned voice_length, voice_pos, beacon_pos, carrier;
 static float sine[256], low, echo, master, left, right;
 static uint32_t noise, phase1, phase2, phase3;
 Sound sound_read(const Game *g) {
   Sound s = {0};
   s.active = g->mode == MODE_PLAY;
+  const Mission *m = &g->mission;
+  if (m->remaining > 0 && m->playing > 0)
+    s.radio = 1 + 2 * m->log[m->playing - 1] + g->en;
+  if (g->mode == MODE_TUNE)
+    s.channel = channel_pulses(m->selection);
+  if (s.active && m->chapter == SHELF && m->phase < 2 && g->launch >= LOWER) {
+    s.sos = 1;
+    s.signal = .18f + .82f * m->signal;
+    s.src_pan = m->pan;
+  }
   s.loss = g->mode == MODE_LOSE;
   s.wind = fminf(1, fmaxf(0, 1.5f - g->z));
   s.ping = g->ping > 0;
@@ -44,6 +62,7 @@ void sound_init(void) {
   for (int i = 0; i < 256; i++)
     sine[i] = sinf(i * 2 * PI / 256);
   last = (Sound){0};
+  voice_pos = voice_length = beacon_pos = carrier = 0;
   noise = 4117;
   phase1 = phase2 = phase3 = 0;
   master = low = echo = left = right = 0;
@@ -56,6 +75,17 @@ static short clip(float v) {
   return (short)v;
 }
 void sound_mix(Sound s, short *out, int frames) {
+  if (s.radio != last.radio) {
+    voice_length = voice_pos = 0;
+    if (s.radio > 0 && s.radio <= TX_COUNT * 2) {
+      voice = radio_data.pcm;
+      for (int j = 0; j < s.radio - 1; j++)
+        voice += radio_data.length[j];
+      voice_length = radio_data.length[s.radio - 1] * 4;
+    }
+  }
+  if (s.channel != last.channel || s.sos != last.sos)
+    beacon_pos = 0;
   // A monotonically increasing counter prevents duplicate impact sounds.
   if (s.hit && s.hit != last.hit)
     tracks[BITE + s.attacker].pos = 0;
@@ -92,6 +122,9 @@ void sound_mix(Sound s, short *out, int frames) {
   }
   // Bank is mono at 22050 Hz. Interpolate up to PSP stereo at 44100 Hz.
 
+  float leftGain = s.channel ? 1 : s.signal * (1 - fmaxf(0, s.src_pan) * .7f);
+  float rightGain = s.channel ? 1 : s.signal * (1 + fminf(0, s.src_pan) * .7f);
+  static const char morse[] = "1010100011101110111000101010000000";
   for (int j = 0; j < frames; j++) {
     float l = 0, r = 0;
     if (!(j & 1)) {
@@ -125,8 +158,28 @@ void sound_mix(Sound s, short *out, int frames) {
     env += sine[phase3 >> 24] * echo * 2400;
     echo *= .99978f;
     master += ((float)s.active - master) * .003f;
-    out[2 * j] = clip(master * env + (l + left) * .5f);
-    out[2 * j + 1] = clip(master * env + (r + right) * .5f);
+    float radio = 0;
+    if (s.active && voice_pos < voice_length)
+      radio = voice[voice_pos++ >> 2] * 52.f;
+    float beep = 0;
+    if (s.sos || s.channel) {
+      // SOS carries a directional bearing. The station uses groups of
+      // short, equal pulses matching its oscilloscope display.
+      unsigned beat = beacon_pos / 5292, t = beacon_pos % 5292;
+      int on = s.channel ? (!(beat & 1) && beat < (unsigned)s.channel * 2)
+                         : morse[beat] == '1';
+      carrier += s.channel ? 78594775u : 62230612u;
+      if (on) {
+        float gain = t < 160 ? t / 160.f : t > 5132 ? (5292 - t) / 160.f : 1.f;
+        beep = (s.channel ? 2750 : 1750) * gain * sine[carrier >> 24];
+      }
+      if (++beacon_pos >= (s.channel ? 13 : sizeof morse - 1) * 5292)
+        beacon_pos = 0;
+    }
+    out[2 * j] =
+        clip(master * env + (l + left) * .5f + radio + beep * leftGain);
+    out[2 * j + 1] =
+        clip(master * env + (r + right) * .5f + radio + beep * rightGain);
     left = l;
     right = r;
   }

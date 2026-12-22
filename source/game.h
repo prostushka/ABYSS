@@ -1,5 +1,6 @@
 #ifndef ABYSS_GAME_H
 #define ABYSS_GAME_H
+#include "story.h"
 #include <stdint.h>
 #define W 480
 #define H 272
@@ -49,8 +50,19 @@ typedef struct {
   float gaze;
   unsigned damage_event, foot_event;
   int attacker;
+  Mission mission;
+  int cleared, ending, campaign_dirty, io_error;
 } Game;
 void enemies_init(Game *g);
+int select_sector(int chapter);
+int story_start(Game *g, int chapter);
+void story_step(Game *g, unsigned held, unsigned pressed, float dt, int pulse);
+void story_panel(Game *g, unsigned pressed);
+int story_complete(const Game *g);
+int contact_id(const Game *g, int i);
+float station_range(const Game *g);
+int channel_pulses(int channel);
+const char *objective(const Game *g);
 void enemies_step(Game *g, float dt, int pulse);
 int nav_free(int kind, float x, float y);
 int nav_line(int kind, float x, float y, float endx, float endy);

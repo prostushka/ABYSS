@@ -17,7 +17,7 @@ static float rng(int n) {
   x = ((x >> ((x >> 28) + 4)) ^ x) * 277803737u;
   return ((x >> 22) ^ x) % 10000 / 10000.0f;
 }
-extern const unsigned short terrain[];
+
 extern const uint32_t dashboard[];
 extern const unsigned char glyph[];
 static int bottom(float x, float y) {
@@ -31,8 +31,15 @@ void game_init(Game *g, int best) {
 }
 void game_start(Game *g) {
   int best = g->best, en = g->en, dirty = g->config_dirty;
+  int cleared = g->cleared, ending = g->ending,
+      campaign_dirty = g->campaign_dirty, io_error = g->io_error;
   unsigned prev = g->prev;
   memset(g, 0, sizeof(*g));
+  g->cleared = cleared;
+  g->ending = ending;
+  g->campaign_dirty = campaign_dirty;
+  g->io_error = io_error;
+  select_sector(CLASSIC);
   g->best = best;
   g->en = en;
   g->config_dirty = dirty;
@@ -82,22 +89,46 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
       g->mode = g->back;
     return;
   }
+  if (g->mode == MODE_CHAPTERS) {
+    g->clock += dt;
+    if (p & (UP | LEFT))
+      g->menu = (g->menu + 2) % 3;
+    if (p & (DOWN | RIGHT))
+      g->menu = (g->menu + 1) % 3;
+    if (p & CANCEL) {
+      g->mode = MODE_TITLE;
+      g->menu = 0;
+    } else if (p & (COLLECT | START))
+      story_start(g, g->menu + 1);
+    return;
+  }
+  if (g->mode >= MODE_LOG) {
+    if (g->mode != MODE_LOG) {
+      g->mission.feedback = maxf(0, g->mission.feedback - dt);
+      g->clock += dt;
+    }
+    story_panel(g, p);
+    return;
+  }
   if (g->mode == MODE_TITLE) {
     g->clock += dt;
     if (p & UP)
-      g->menu = (g->menu + 3) % 4;
+      g->menu = (g->menu + 4) % 5;
     if (p & DOWN)
-      g->menu = (g->menu + 1) % 4;
+      g->menu = (g->menu + 1) % 5;
     if (p & SONAR)
       g->mode = MODE_HELP;
     else if (p & LIGHT)
       settings(g);
     else if (p & (START | COLLECT)) {
-      if (g->menu == 0)
+      if (g->menu == 0) {
+        g->menu = g->cleared >= 3 ? 2 : g->cleared;
+        g->mode = MODE_CHAPTERS;
+      } else if (g->menu == 1)
         game_start(g);
-      else if (g->menu == 1)
-        settings(g);
       else if (g->menu == 2)
+        settings(g);
+      else if (g->menu == 3)
         g->mode = MODE_HELP;
       else
         g->quit = 1;
@@ -110,7 +141,16 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
     return;
   }
   if (g->mode == MODE_WIN || g->mode == MODE_LOSE) {
-    if (p & (START | COLLECT))
+    if (g->mission.chapter && (p & COLLECT)) {
+      int ch = g->mission.chapter;
+      if (g->mode == MODE_LOSE)
+        story_start(g, ch);
+      else {
+        title(g);
+        g->mode = MODE_CHAPTERS;
+        g->menu = ch < 3 ? ch : 2;
+      }
+    } else if (p & (START | COLLECT | CANCEL))
       title(g);
     return;
   }
@@ -123,6 +163,11 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
       title(g);
     else if (p & LIGHT)
       settings(g);
+    return;
+  }
+  if (g->mission.chapter && (p & CANCEL) && !g->lift && g->launch >= LOWER) {
+    g->mission.cursor = g->mission.count - 1;
+    g->mode = MODE_LOG;
     return;
   }
   g->clock += dt;
@@ -141,7 +186,13 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
       g->mode = MODE_WIN;
       g->lift = 0;
       g->score = (int)(g->oxygen * 5 + g->hull * 3 + g->battery * 2);
-      if (g->score > g->best) {
+      if (g->mission.chapter) {
+        if (g->mission.chapter > g->cleared)
+          g->cleared = g->mission.chapter;
+        if (g->mission.chapter == HORIZON)
+          g->ending = g->mission.answer;
+        g->campaign_dirty = 1;
+      } else if (g->score > g->best) {
         g->best = g->score;
         g->save_dirty = 1;
       }
@@ -167,11 +218,15 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
   g->notice = maxf(0, g->notice - dt);
   if (p & LIGHT)
     g->lights = !g->lights;
-  if (g->battery < .1f)
+  // An emergency circuit keeps the survey lamp available until hull ID.
+  int survey_lamp = g->mission.chapter == GRAVEYARD && g->mission.phase < 2;
+  if (g->battery < .1f && !survey_lamp)
     g->lights = 0;
   int pulse = 0;
-  if ((p & SONAR) && g->ping_cd <= 0 && g->battery > 2) {
-    g->battery -= 2;
+  int need_ping = (g->mission.chapter == SHELF && g->mission.phase == 1) ||
+                  (g->mission.chapter == GRAVEYARD && !g->mission.phase);
+  if ((p & SONAR) && g->ping_cd <= 0 && (g->battery > 2 || need_ping)) {
+    g->battery = maxf(0, g->battery - 2);
     g->ping = 2.8f;
     g->ping_cd = 4;
     pulse = 1;
@@ -202,7 +257,9 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
   g->z = clamp(g->z + g->heave * dt * 6, floorZ, cap);
   if (g->z <= floorZ || g->z >= cap)
     g->heave = 0;
-  if (p & COLLECT)
+  if (g->mission.chapter)
+    story_step(g, held, p, dt, pulse);
+  else if (p & COLLECT)
     for (int i = 0; i < ART; i++)
       if (!g->obj[i].taken && dist(g, &g->obj[i]) < 16) {
         g->obj[i].taken = 1;
@@ -210,7 +267,7 @@ void game_step(Game *g, unsigned held, float ax, float ay, float dt) {
         g->notice = 2;
         break;
       }
-  int near = g->cargo == ART && g->z == 0 && g->x * g->x + g->y * g->y <= 100;
+  int near = story_complete(g) && g->z == 0 && g->x * g->x + g->y * g->y <= 100;
   if (near && !move && !turn && vert <= 0 && fabsf(g->speed) < .012f &&
       fabsf(g->yaw) < .012f)
     g->hold += dt;
@@ -382,13 +439,14 @@ static void msg(int y, const char *s, uint32_t c) {
   rect(232 - w / 2, y - 3, 2, 18, c);
   mid(y, s, 1, c);
 }
-static uint32_t water[2][96][120], shade[11][128];
+static uint32_t water[2][96][120], shade[17][128];
 static float raylen[240];
-static void init_water(void) {
-  static int ready;
-  if (ready)
+static void init_water(int sector) {
+  // Bake each sector's tint only on entry, not for each pixel every frame.
+  static int cached_sector = -1;
+  if (cached_sector == sector)
     return;
-  ready = 1;
+  cached_sector = sector;
   for (int i = 0; i < 240; i++) {
     float k = (i - 120) / 110.f;
     raylen[i] = sqrtf(1 + k * k);
@@ -399,12 +457,21 @@ static void init_water(void) {
       float l = 1 / (1 + d * 3);
       water[1][y][x] = RGB(3 + l * 17, 10 + l * 32, 16 + l * 32);
       water[0][y][x] = RGB(2 + l * 3, 6 + l * 7, 10 + l * 9);
+      for (int lamp = 0; lamp < 2; lamp++) {
+        uint32_t c = water[lamp][y][x];
+        if (sector == GRAVEYARD)
+          water[lamp][y][x] = c - ((c >> 2) & 0x003f0000u) + 4;
+        if (sector == HORIZON)
+          water[lamp][y][x] = c - ((c >> 2) & 0x00003f00u) + 0x00040000u;
+      }
     }
   int cols[][3] = {{117, 119, 107}, {97, 108, 98},   {85, 98, 94},
                    {110, 117, 110}, {120, 126, 111}, {60, 60, 55},
                    {114, 78, 56},   {143, 101, 68},  {87, 99, 94},
-                   {131, 130, 116}, {57, 59, 57}};
-  for (int m = 0; m < 11; m++)
+                   {131, 130, 116}, {57, 59, 57},    {46, 73, 87},
+                   {140, 136, 104}, {95, 124, 134},  {163, 87, 37},
+                   {120, 42, 18},   {201, 148, 34}};
+  for (int m = 0; m < 17; m++)
     for (int i = 0; i < 128; i++) {
       float f = i / 110.f;
       shade[m][i] =
@@ -413,10 +480,14 @@ static void init_water(void) {
 }
 // Front-to-back height field. Each column stops drawing at its current skyline.
 static void ocean(Game *g) {
-  init_water();
+  init_water(g->mission.chapter);
   float sn = sinf(g->heading), cs = cosf(g->heading);
   horizon = 72 - (int)g->pitch + (int)g->gaze;
   memset(scene_depth, 0, sizeof scene_depth);
+  int ch = g->mission.chapter;
+  int live = ch == HORIZON && g->mission.phase > 0 &&
+             g->mission.answer != MUTES_BEACON;
+  int flash = ((int)(g->clock * 2) & 3) == 0;
   for (int y = 0; y < 188; y += 2) {
     uint32_t *p = F + y * STRIDE, *a = water[g->lights][y / 2];
     for (int i = 0; i < 120; i++) {
@@ -453,7 +524,19 @@ static void ocean(Game *g) {
       for (int j = y; j < top; j++) {
         int b = base * (j < cap ? 100 : 64) / 100;
         int mat = m;
-        if (m >= 6 && j >= cap) {
+        if (m >= 11) {
+          int h = (int)((j - y) * t / 220);
+          if (m == 11 && (xx + yy) % 5 == 0)
+            b = b * 3 / 5;
+          if (m == 13 && (xx + yy) % 6 == 0)
+            b = b * 3 / 4;
+          if (m == 12 && h >= 2 && h < 5 && (xx + yy) % 4 != 0) {
+            mat = 10;
+            b /= 3;
+          }
+          if (m == 14 && (h % 3) == 1)
+            b /= 2;
+        } else if (m >= 6 && j >= cap) {
           if (m == 7 && j >= cap + 310 / t && j < cap + 570 / t &&
               ((xx + yy) % 5 < 2))
             b /= 5;
@@ -474,6 +557,17 @@ static void ocean(Game *g) {
         b = b * (150 - abs(j - 110)) / 145;
         b += noise * base / 72;
         uint32_t c = shade[mat][b > 127 ? 127 : b];
+        if (m >= 11) {
+          int h = (int)((j - y) * t / 220);
+          if (m == 12 && h >= 2 && h < 5 && (xx + yy) % 4 != 0 && live)
+            c = fog(116, 242, 205, range * 1.65f);
+          if (m == 14 && h < 2 && live)
+            c = fog(249, 183, 71, range * 1.6f);
+          if (m == 15 && h < 2 && (flash || live))
+            c = fog(246, 55, 26, range * 1.7f);
+          if (m == 16 && h < 1)
+            c = live ? fog(79, 237, 196, range) : fog(224, 102, 22, range);
+        }
         uint32_t *q = F + j * STRIDE + x;
         q[0] = q[1] = c;
         scene_depth[j][i] = depth;
@@ -503,6 +597,41 @@ static void ocean(Game *g) {
          scene_depth[y][x / 2] > 24000.f / d + 1) ||
         blocked(g, o->x, o->y, o->z, d))
       continue;
+    if (ch) {
+      if (!g->mission.phase && ch != HORIZON)
+        continue;
+      int r = clamp(72 / d, 3, 14);
+      uint32_t gold = fog(250, 193, 90, d);
+      if (ch == SHELF) {
+        int base = (int)(horizon + (floor_depth(o->x, o->y) - g->z) * 215 / d);
+        line(x, y, x, (int)minf(base, 186), fog(95, 102, 89, d * 1.7f));
+        rect(x - r / 2, y - r, r, 2 * r, fog(142, 78, 31, d));
+        rect(x - r, y - r, 2 * r, 3, gold);
+        rect(x - r / 2 + 1, y - r + 3, 2, r, fog(234, 216, 126, d));
+        rect(x - 1, y - r - 7, 2, 7, DIM);
+        disk(x, y - r - 8, flash ? 4 : 2, flash ? 4 : 2, flash ? RED : GOLD);
+      } else if (ch == GRAVEYARD && g->mission.phase == 2) {
+        rect(x - r, y - r / 2, 2 * r, r, fog(175, 77, 26, d));
+        rect(x - r, y - r / 2, 2 * r, 2, GOLD);
+        rect(x - r / 2, y - r / 2, 2, r, DIM);
+        rect(x + r / 2, y - r / 2, 2, r, DIM);
+      }
+      if (x > 20 && x < 460 && y > 20 && y < 164) {
+        int a = r + 4;
+        for (int s = -1; s <= 1; s += 2) {
+          line(x + s * a, y - 4, x + s * a, y + 4, gold);
+          line(x + s * a, y - 4, x + s * (a - 3), y - 4, gold);
+          line(x + s * a, y + 4, x + s * (a - 3), y + 4, gold);
+        }
+        if (contact_id(g, i) && g->lights && d < 44) {
+          char id[16];
+          snprintf(id, sizeof id, "%02d", o->type);
+          rect(x - 10, y - 19, 20, 16, BLACK);
+          label(x - 8, y - 18, id, 1, GOLD);
+        }
+      }
+      continue;
+    }
     int r = clamp(103 / d, 2, 16);
     uint32_t c = fog(249, 183, 63, d * 1.65f);
     tri(x - r, y, x, y - r * 2, x + r, y, c);
@@ -533,6 +662,9 @@ static void radar(Game *g) {
     return;
   float sn = sinf(g->heading), cs = cosf(g->heading);
   for (int i = 0; i < 4 + COUNT_BEASTS; i++) {
+    if (i < 3 && g->mission.chapter && !g->mission.phase &&
+        g->mission.chapter != HORIZON)
+      continue;
     if (i < 3 && g->obj[i].taken)
       continue;
     float dx = (i >= 4 ? g->enemy[i - 4].x : g->obj[i].x) - g->x,
@@ -589,9 +721,13 @@ static void cockpit(Game *g) {
            (int)(g->heading * 180 / PI));
   label(324, 222, b, 1, GREEN);
   ring(423, 225, 2, 2, GREEN);
-  snprintf(b, 80, T("ГРУЗ      %d/3", "CARGO     %d/3"), g->cargo);
-  label(324, 240, b, 1, g->cargo ? GOLD : DIM);
+  if (g->mission.chapter)
+    snprintf(b, 80, T("%d/3  O ЖУРНАЛ", "%d/3  O LOG"), g->mission.phase);
+  else
+    snprintf(b, 80, T("ГРУЗ      %d/3", "CARGO     %d/3"), g->cargo);
+  label(324, 240, b, 1, g->cargo || g->mission.phase == 3 ? GOLD : DIM);
 }
+#include "story_ui.inc"
 static void hud(Game *g) {
   if (g->lift > 0) {
     msg(141, T("ПОДЪЁМ НА БОРТ", "HOISTING"), GREEN);
@@ -610,6 +746,11 @@ static void hud(Game *g) {
       t = i;
       d = dist(g, g->obj + i);
     }
+  Mission *m = &g->mission;
+  if (m->chapter) {
+    t = m->target;
+    d = station_range(g);
+  }
   Object *o = g->obj + t;
   float dx = o->x - g->x, dy = o->y - g->y;
   float turn = atan2f(dx, dy) - g->heading;
@@ -626,6 +767,17 @@ static void hud(Game *g) {
            : turn > .045  ? ">"
                           : "=",
            (int)fabsf(turn * 180 / PI), range, (int)o->z);
+  if (m->chapter && m->phase == 0 && m->chapter != HORIZON) {
+    if (m->chapter == SHELF)
+      snprintf(b, sizeof b, "SOS  %s  %02d%%",
+               fabsf(turn) < .14 ? "="
+               : turn < 0        ? "<"
+                                 : " >",
+               (int)(m->signal * 100));
+    else
+      snprintf(b, sizeof b, "%s",
+               T("СЕКТОР 02   НЕТ ДАННЫХ", "SECTOR 02   NO DATA"));
+  }
   if (g->enemy[WALKER].attack > 0 || g->enemy[HUNTER].attack > 0 ||
       g->flash > 0) {
     // Leave the upper part of the window clear during the actual strike.
@@ -635,6 +787,9 @@ static void hud(Game *g) {
     label(side + 4, 19, b, 1, t == 3 ? GREEN : GOLD);
   } else
     msg(20, b, t == 3 ? GREEN : GOLD);
+  if (m->chapter && !g->flash && !g->enemy[WALKER].attack &&
+      !g->enemy[HUNTER].attack)
+    story_overlay(g);
   if (g->flash > 0)
     msg(146,
         g->attacker == WALKER ? T("УДАР ЦИКЛОПА", "GIANT STRIKE")
@@ -644,6 +799,8 @@ static void hud(Game *g) {
     msg(146, T("ЗАМАХ   УКЛОНИСЬ", "SWING   EVADE"), RED);
   else if (g->enemy[HUNTER].attack > 0)
     msg(146, T("ОХОТНИК АТАКУЕТ", "HUNTER ATTACK"), RED);
+  else if (m->chapter && m->phase < 3)
+    story_hint(g, d);
   else if (t < 3 && d < 16)
     msg(146, T("X  ПОДНЯТЬ АРТЕФАКТ", "X  RECOVER ARTIFACT"), GOLD);
   else if (g->hold > 0) {
@@ -697,20 +854,15 @@ void game_draw(Game *g, uint32_t *fb) {
     return;
   }
   if (g->mode == MODE_TITLE) {
-    rect(45, 28, 193, 131, RGB(46, 69, 67));
-    rect(46, 29, 191, 129, BLACK);
-    label(60, 37, "A B Y S S", 2, GREEN);
-    label(60, 62, T("НОЧНАЯ ВАХТА  0.4.1", "NIGHT WATCH   0.4.1"), 1, DIM);
-    const char *items[] = {T("ПОГРУЖЕНИЕ", "DIVE"), T("НАСТРОЙКИ", "SETTINGS"),
-                           T("УПРАВЛЕНИЕ", "CONTROLS"), T("ВЫХОД", "QUIT")};
-    for (int i = 0; i < 4; i++) {
-      int y = 83 + 17 * i;
-      if (g->menu == i) {
-        rect(51, y - 2, 181, 16, RGB(27, 46, 43));
-        label(60, y, ">", 1, GOLD);
-      }
-      label(76, y, items[i], 1, g->menu == i ? GOLD : GREEN);
-    }
+    title_draw(g);
+    return;
+  }
+  if (g->mode >= MODE_CHAPTERS) {
+    panel_draw(g);
+    return;
+  }
+  if (g->mission.chapter && (g->mode == MODE_WIN || g->mode == MODE_LOSE)) {
+    report_draw(g);
     return;
   }
   rect(59, 25, 362, 140, DIM);
@@ -733,10 +885,11 @@ void game_draw(Game *g, uint32_t *fb) {
         1, GREEN);
     mid(100, T("SELECT   НАКЛОН КАМЕРЫ", "SELECT   CAMERA TILT"), 1, GREEN);
     mid(116,
-        T("X   ПОДНЯТЬ ГРУЗ    START   ПАУЗА",
-          "X   RECOVER CARGO    START   PAUSE"),
+        T("X   ДЕЙСТВИЕ        START   ПАУЗА",
+          "X   INTERACT         START   PAUSE"),
         1, GREEN);
-    mid(142, T("X   НАЗАД", "X   BACK"), 1, GOLD);
+    mid(131, T("O   ЖУРНАЛ В ЭКСПЕДИЦИИ", "O   EXPEDITION LOG"), 1, GREEN);
+    mid(148, T("X   НАЗАД", "X   BACK"), 1, GOLD);
   } else if (g->mode == MODE_PAUSE) {
     mid(43, T("ПАУЗА", "PAUSED"), 2, GREEN);
     mid(83, T("START   ПРОДОЛЖИТЬ", "START   RESUME"), 1, GOLD);

@@ -11,7 +11,7 @@
 #include <psprtc.h>
 #include <stdio.h>
 #include <string.h>
-PSP_MODULE_INFO("ABYSS04", PSP_MODULE_USER, 0, 4);
+PSP_MODULE_INFO("ABYSS05", PSP_MODULE_USER, 0, 5);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 static volatile int running = 1;
 // The higher-priority audio thread snapshots only a completed buffer.
@@ -101,6 +101,16 @@ int main(void) {
     g.en = fgetc(f) == '1';
     fclose(f);
   }
+  f = fopen("watch.sav", "rb");
+  if (f) {
+    unsigned cleared, ending;
+    if (fscanf(f, "AB05 %u %u", &cleared, &ending) == 2 && cleared <= 3 &&
+        ending <= 2) {
+      g.cleared = (int)cleared;
+      g.ending = (int)ending;
+    }
+    fclose(f);
+  }
   int logged = 0;
   uint64_t prev, now;
   sceRtcGetCurrentTick(&prev);
@@ -126,6 +136,16 @@ int main(void) {
     }
     mixstate[front ^ 1] = sound_read(&g);
     front ^= 1;
+    if (g.campaign_dirty) {
+      f = fopen("watch.sav", "wb");
+      g.io_error = 1;
+      if (f) {
+        int n = fprintf(f, "AB05 %d %d\n", g.cleared, g.ending);
+        if (!fclose(f) && n > 0)
+          g.io_error = 0;
+      }
+      g.campaign_dirty = 0;
+    }
     if (g.save_dirty) {
       f = fopen("abyss.sav", "wb");
       if (f) {

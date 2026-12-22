@@ -4,9 +4,9 @@ set -eu
 cd "$(dirname "$0")"
 export SDL_AUDIODRIVER=dummy
 dir=$(mktemp -d)
-game="$dir/PSP/GAME/ABYSS04"
+game="$dir/PSP/GAME/ABYSS05"
 mkdir -p "$game"
-cp PSP/GAME/ABYSS04/EBOOT.PBP "$game/"
+cp PSP/GAME/ABYSS05/EBOOT.PBP "$game/"
 echo "Test output in $dir"
 shots=""
 for t in 1.7 5.5 6.3 7 9 100 103 123 135 143 154 157 176 183 186 190 193 197 199 201 204 206 210 213; do

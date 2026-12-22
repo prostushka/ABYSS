@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-extern const unsigned short terrain[];
+
 static uint32_t fb[STRIDE * H];
 static void tick(Game *g, unsigned key) { game_step(g, key, 0, 0, 1.f / 30); }
 static void run_ticks(Game *g, unsigned key, int n) {
@@ -184,7 +184,137 @@ static void walker_views(void) {
   }
 }
 
+static void tap(Game *g, unsigned key) {
+  tick(g, key);
+  tick(g, 0);
+}
+static void visit(Game *g, int i) {
+  g->x = g->obj[i].x;
+  g->y = g->obj[i].y - 4;
+  g->z = g->obj[i].z;
+  g->speed = g->heave = g->yaw = 0;
+}
+static void recover(Game *g, int ch) {
+  assert(story_complete(g) && g->cleared == ch - 1 && !g->campaign_dirty);
+  g->x = g->y = g->z = 0;
+  run_ticks(g, 0, 145);
+  assert(!g->lift && g->hold > 4.7f && !g->campaign_dirty);
+  run_ticks(g, 0, 202);
+  assert(g->mode == MODE_WIN && g->cleared == ch && g->campaign_dirty &&
+         !g->save_dirty && g->best == 711);
+  game_draw(g, fb);
+  g->campaign_dirty = 0;
+}
+static void campaign(void) {
+  for (int en = 0; en < 2; en++) {
+    Game g;
+    game_init(&g, 711);
+    g.en = en;
+    Mission *m = &g.mission;
+    tap(&g, COLLECT);
+    assert(g.mode == MODE_CHAPTERS);
+    tap(&g, DOWN);
+    tap(&g, COLLECT);
+    assert(g.mode == MODE_CHAPTERS && !m->chapter);
+    game_draw(&g, fb);
+    tap(&g, UP);
+    tap(&g, COLLECT);
+    assert(m->chapter == SHELF);
+    tap(&g, DIVE);
+    run_ticks(&g, 0, 215);
+    assert(sound_read(&g).radio == 1 + en && sound_read(&g).sos);
+    g.heading = atan2f(-54, 102) + 2 * PI;
+    run_ticks(&g, 0, 46);
+    assert(m->phase == 1);
+    tap(&g, SONAR);
+    assert(m->phase == 1);
+    tap(&g, CANCEL);
+    assert(g.mode == MODE_LOG);
+    float oxygen = g.oxygen;
+    tap(&g, LEFT);
+    assert(m->cursor == 0);
+    game_draw(&g, fb);
+    run_ticks(&g, 0, 180);
+    assert(g.oxygen == oxygen);
+    tap(&g, CANCEL);
+    visit(&g, 0);
+    g.ping_cd = 0;
+    tap(&g, SONAR);
+    assert(m->phase == 2);
+    run_ticks(&g, 0, 130);
+    assert(!story_complete(&g));
+    tap(&g, LIGHT);
+    run_ticks(&g, 0, 95);
+    assert(m->count == 4 && m->log[3] == TX_WHISPER);
+    recover(&g, SHELF);
+    tap(&g, COLLECT);
+    assert(g.menu == 1);
+    tap(&g, COLLECT);
+    assert(m->chapter == GRAVEYARD);
+    g.launch = LOWER;
+    g.z = 4;
+    g.battery = 0;
+    tap(&g, SONAR);
+    assert(m->phase == 1);
+    visit(&g, 0);
+    g.lights = 0;
+    run_ticks(&g, 0, 55);
+    assert(!m->scanned);
+    tap(&g, LIGHT);
+    run_ticks(&g, 0, 50);
+    assert(m->scanned == 1 && m->phase == 1 && m->selection == 71);
+    visit(&g, 1);
+    game_draw(&g, fb);
+    run_ticks(&g, 0, 50);
+    assert(m->phase == 2);
+    tap(&g, COLLECT);
+    assert(!story_complete(&g));
+    visit(&g, 0);
+    tap(&g, COLLECT);
+    recover(&g, GRAVEYARD);
+    tap(&g, COLLECT);
+    tap(&g, COLLECT);
+    assert(m->chapter == HORIZON);
+    g.launch = LOWER;
+    g.z = 4;
+    tap(&g, COLLECT);
+    assert(g.mode == MODE_PLAY);
+    visit(&g, 0);
+    tap(&g, COLLECT);
+    assert(g.mode == MODE_RELAYS);
+    game_draw(&g, fb);
+    tap(&g, COLLECT);
+    assert(m->switches == 1);
+    tap(&g, LEFT);
+    tap(&g, COLLECT);
+    assert(m->phase == 1 && m->switches == 7);
+    visit(&g, 1);
+    tap(&g, COLLECT);
+    tap(&g, COLLECT);
+    assert(m->feedback > 0 && g.mode == MODE_TUNE);
+    game_draw(&g, fb);
+    tap(&g, LEFT);
+    assert(sound_read(&g).channel == 2);
+    tap(&g, COLLECT);
+    assert(m->phase == 2 && !story_complete(&g));
+    tap(&g, COLLECT);
+    assert(g.mode == MODE_REPLY);
+    game_draw(&g, fb);
+    if (en)
+      tap(&g, DOWN);
+    tap(&g, COLLECT);
+    recover(&g, HORIZON);
+    assert(g.ending == (en ? SENDS_CODE : MUTES_BEACON));
+    game_start(&g);
+    assert(!g.mission.chapter && g.cleared == 3 && !g.mission.count &&
+           g.best == 711);
+  }
+  puts("OK: 3 chapters, sector selection, direction, radio, log, blackout, "
+       "hull ID, relay, channel, two endings, RU/EN, legacy record");
+}
+
 int main(void) {
+  campaign();
   setbuf(stdout, NULL);
   for (int k = 0; k < COUNT_BEASTS; k++) {
     const int routes[][3] = {
@@ -212,6 +342,7 @@ int main(void) {
   tick(&g, LEFT);
   tick(&g, COLLECT);
   assert(g.en && g.config_dirty && g.mode == MODE_TITLE);
+  tick(&g, DOWN);
   tick(&g, START);
   tick(&g, 0);
   assert(g.z < 0 && g.mode == MODE_PLAY);

@@ -3,7 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern const unsigned short navmap[], terrain[];
 #define N 251
 #define TOTAL (N * N)
 static float sq(float x) { return x * x; }
@@ -163,10 +162,30 @@ static void plan(Beast *b, int k, float x, float y) {
   b->wx = cx(best);
   b->wy = cy(best);
 }
-static const float patrol[2][4][3] = {
+static const float shelf[2][4][3] = {
     {{-88, 164, 72}, {-48, 216, 64}, {148, 204, 95}, {104, 180, 79}},
     {{28, 92, 0}, {-20, 104, 0}, {-24, 140, 0}, {0, 84, 0}}};
+static const float graveyard[2][4][3] = {
+    {{40, 198, 147}, {112, 153, 149}, {135, 148, 143}, {-29, 210, 151}},
+    {{-36, 139, 0}, {-60, 74, 0}, {-99, 50, 0}, {-65, 162, 0}}};
+static const float horizon_routes[2][4][3] = {
+    {{120, 215, 178}, {95, 132, 174}, {120, 72, 168}, {113, 165, 179}},
+    {{-135, 65, 0}, {-50, 106, 0}, {-50, 82, 0}, {-121, 136, 0}}};
+static const float (*patrol)[4][3] = shelf;
 void enemies_init(Game *g) {
+  int ch = g->mission.chapter;
+  patrol = ch == GRAVEYARD ? graveyard : ch == HORIZON ? horizon_routes : shelf;
+  if (patrol != shelf) {
+    for (int k = 0; k < COUNT_BEASTS; k++) {
+      const float *p = patrol[k][3];
+      g->enemy[k] = (Beast){.x = p[0],
+                            .y = p[1],
+                            .z = k ? floor_depth(p[0], p[1]) : p[2],
+                            .yaw = k ? .9f : -1,
+                            .range = 999};
+    }
+    return;
+  }
   g->enemy[HUNTER] =
       (Beast){.x = 104, .y = 180, .z = 79, .yaw = -1.65f, .range = 999};
   g->enemy[WALKER] = (Beast){

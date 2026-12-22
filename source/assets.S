@@ -1,7 +1,7 @@
 .section .rodata
 .balign 64
-.global terrain
-terrain:
+.global shelf_terrain
+shelf_terrain:
 .incbin "floor.bin"
 .global dashboard
 dashboard:
@@ -14,8 +14,8 @@ glyph:
 sea:
 .incbin "sea.bin"
 .balign 64
-.global navmap
-navmap:
+.global shelf_nav
+shelf_nav:
 .incbin "nav.bin"
 .balign 64
 .global geometry
@@ -25,3 +25,12 @@ geometry:
 .global soundbank
 soundbank:
 .incbin "sound.bin"
+
+.balign 64
+.global sectors
+sectors:
+.incbin "sectors.bin"
+.balign 64
+.global radio_data
+radio_data:
+.incbin "radio.bin"
