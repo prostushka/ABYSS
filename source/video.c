@@ -22,7 +22,7 @@ static void record(const char *event, int reset) {
   if (!fp)
     return;
   fprintf(fp,
-          "ABYSS 0.4 %s %s\nLCD=%08X init=%08X transfer=%08X "
+          "ABYSS 0.4.1 %s %s\nLCD=%08X init=%08X transfer=%08X "
           "get=%08X\nVRAM=%08X LCDaddr=%08X pitch=%d fmt=%d vblank=%u\n",
           DRIVER, event, (unsigned)lcdMode, (unsigned)initStatus,
           (unsigned)transfer, (unsigned)result, (unsigned)vram,

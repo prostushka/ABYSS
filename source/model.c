@@ -5,10 +5,16 @@
 // bone-local units until the last transform. View space is right, ahead, down.
 typedef struct {
   int8_t at[3];
+  // normal: bits 0..2 axis/sign, 3..5 occlusion, 6..7 rim.
   uint8_t width, height, normal, color, bone;
 } Face;
 typedef struct {
-  uint32_t count[2];
+  uint16_t count;
+  int8_t lo[3], hi[3];
+} Batch;
+typedef struct {
+  uint32_t hunter;
+  Batch batches[7]; // torso, head (near/far), left arm/leg, right arm/leg
   Face faces[];
 } Models;
 extern const Models geometry;
@@ -18,7 +24,8 @@ typedef struct {
 typedef struct {
   V base, axis[3];
   float viewer[3];
-  uint32_t colors[6][17];
+  uint32_t rim;
+  uint32_t colors[6][24];
 } Bone;
 static Bone bones[8];
 unsigned short scene_depth[188][240];
@@ -75,28 +82,70 @@ static void shade(Bone *b, float light, float fog, float scale) {
     }
   }
 }
+// The same lamp gives the Wanderer a warm underside and a cold upper rim.
+// Compute colour per bone and face direction, never per screen pixel.
+static void shade_walker(Bone *b, float light, float scale) {
+  b->rim = ((uint32_t)(22 * light) << 16) | ((uint32_t)(15 * light) << 8) |
+           (uint32_t)(6 * light);
+  static const uint8_t rgb[][3] = {
+      [5] = {7, 8, 7}, [10] = {157, 152, 144}, {186, 173, 149}, {24, 19, 17},
+      {99, 99, 94},    {27, 41, 38},           {53, 65, 57},    {252, 245, 219},
+      {135, 131, 117}, {33, 35, 36},           {87, 61, 45},    {139, 88, 67},
+      {100, 65, 51},   {203, 172, 137},        {43, 32, 26}};
+  for (int axis = 0; axis < 3; axis++) {
+    V a = b->axis[axis];
+    b->viewer[axis] = -dot(b->base, a) / dot(a, a);
+    for (int s = 0; s < 2; s++) {
+      float k = (s ? 1 : -1) / scale;
+      float warm = sat(k * (-.73f * a.y + .64f * a.z + .33f * a.x));
+      float cold = sat(k * (-.68f * a.z + .13f * a.y - .42f * a.x));
+      float direct = sat(-k * a.y);
+      float red = light * (.08f + .92f * warm + .26f * cold);
+      float green = light * (.12f + .64f * warm + .41f * cold);
+      float blue = light * (.145f + .47f * warm + .53f * cold);
+      float water = 1 - sat(light);
+      for (int m = 5; m < 24; m++) {
+        float r = rgb[m][0] * red, g = rgb[m][1] * green, bl = rgb[m][2] * blue;
+        if (m == 16 || m == 17 || m == 18) {
+          float spec = sat(light * (m == 16 ? 1.9f : .35f + .55f * direct));
+          r = rgb[m][0] * spec;
+          g = rgb[m][1] * spec;
+          bl = rgb[m][2] * spec;
+        }
+        b->colors[axis * 2 + s][m] =
+            0xff000000u | ((unsigned)(bl + 19 * water) << 16) |
+            ((unsigned)(g + 13 * water) << 8) | (unsigned)(r + 4 * water);
+      }
+    }
+  }
+}
 static V lerp(V p, V q, float f) { return add(p, add(q, p, -1), f); }
 static void draw_face(const Face *f) {
   Bone *b = bones + f->bone;
-  int axis = f->normal / 2;
-  if ((b->viewer[axis] > f->at[axis]) != (f->normal & 1))
+  int normal = f->normal & 7;
+  int axis = normal / 2;
+  if ((b->viewer[axis] > f->at[axis]) != (normal & 1))
     return;
   V a = offset(b, (V){f->at[0], f->at[1], f->at[2]});
-  V v[5], p[8];
+  V v[5], clipped[8], *p = v;
   v[0] = v[4] = a;
   v[1] = add(a, b->axis[(axis + 1) % 3], f->width);
   v[2] = add(v[1], b->axis[(axis + 2) % 3], f->height);
   v[3] = add(a, b->axis[(axis + 2) % 3], f->height);
-  int n = 0;
-  for (int i = 0; i < 4; i++) {
-    V u = v[i], w = v[i + 1];
-    if (u.y >= 1)
-      p[n++] = u;
-    if ((u.y >= 1) != (w.y >= 1))
-      p[n++] = lerp(u, w, (1 - u.y) / (w.y - u.y));
+  int n = 4;
+  if (v[0].y < 1 || v[1].y < 1 || v[2].y < 1 || v[3].y < 1) {
+    p = clipped;
+    n = 0;
+    for (int i = 0; i < 4; i++) {
+      V u = v[i], w = v[i + 1];
+      if (u.y >= 1)
+        p[n++] = u;
+      if ((u.y >= 1) != (w.y >= 1))
+        p[n++] = lerp(u, w, (1 - u.y) / (w.y - u.y));
+    }
+    if (n < 3)
+      return;
   }
-  if (n < 3)
-    return;
   float low = 186, high = 10, left = 235, right = 5;
   for (int i = 0; i < n; i++) {
     float q = 1 / p[i].y, x = 120 + p[i].x * 110 * q,
@@ -116,8 +165,15 @@ static void draw_face(const Face *f) {
   p[n] = p[0];
   int start = low < 10 ? 10 : (int)ceilf(low),
       end = high > 186 ? 186 : (int)ceilf(high);
-  uint32_t c = b->colors[f->normal][f->color];
-  if (f->color != 6 && f->color != 7 && f->color != 16) {
+  if (start >= end || ceilf(left) >= right)
+    return; // Subpixel surfaces contain no column or scanline.
+  uint32_t c = b->colors[normal][f->color];
+  if (f->normal >= 8) {
+    unsigned dim = (f->normal >> 3) & 7;
+    // Keep dark tones cool in the shadow of the forehead and ribs.
+    c -= ((c >> 3) & 0x001f1f1fu) * dim;
+    c += ((f->normal >> 6) * b->rim);
+  } else if (f->color != 6 && f->color != 7 && f->color != 16) {
     // Break up broad flat areas with subtle stepped variations.
     unsigned tint =
         ((unsigned)(f->at[0] * 73 + f->at[1] * 13 + f->at[2] * 37) & 7u);
@@ -177,9 +233,22 @@ static void giant(Game *g, Beast *b, float scale) {
     look -= 2 * PI;
   if (look < -PI)
     look += 2 * PI;
-  float tilt = b->alert > 0 ? -.69f * sat((g->z - b->z + 31) / 23) : -.19f;
-  swivel(&bones[1], (V){0, 4, 53}, .7f * (sat(look + .5f) - .5f), tilt,
-         .18f + .08f * sinf(g->clock * 1.5f));
+  float tilt = -.19f;
+  if (b->alert > 0) {
+    // Track the sub from above as well as below, without moving the camera.
+    float x = g->x - b->x, y = g->y - b->y;
+    float angle = atan2f(b->z - b->crouch - g->z - 31.35f,
+                         fmaxf(5, sqrtf(x * x + y * y) - 4));
+    tilt = fminf(.55f, fmaxf(-.78f, angle));
+  }
+  // Head vertices are relative to the neck on a three-times finer grid.
+  Bone *head = &bones[1];
+  head->base = offset(head, (V){0, 4, 53});
+  head->base.z -= .2f + fmaxf(0, tilt) * 1.35f;
+  for (int j = 0; j < 3; j++)
+    head->axis[j] = add((V){0}, head->axis[j], 1.f / 3);
+  swivel(head, (V){0}, .7f * (sat(look + .5f) - .5f), tilt,
+         .285f + .065f * sinf(g->clock * 1.5f));
   for (int i = 0; i < 2; i++) {
     float s = i ? 1 : -1;
     Bone *arm = &bones[2 + i], *leg = &bones[4 + i];
@@ -213,6 +282,24 @@ static void giant(Game *g, Beast *b, float scale) {
     leg->base = add(leg->base, add(old, leg->axis[2], -1), 28);
   }
 }
+// Reject an entire articulated part if its oriented box is outside
+// the viewing frustum. The raised hand is tested separately from the face.
+static int visible(const Bone *b, const Batch *batch) {
+  V mid = {0}, half = {0};
+  for (int i = 0; i < 3; i++) {
+    V a = b->axis[i];
+    float radius = .5f * (batch->hi[i] - batch->lo[i]);
+    mid = add(mid, a, .5f * (batch->hi[i] + batch->lo[i]));
+    half = add(half, (V){fabsf(a.x), fabsf(a.y), fabsf(a.z)}, radius);
+  }
+  mid = add(b->base, mid, 1);
+  float near = fmaxf(1, mid.y - half.y), far = mid.y + half.y;
+  if (far < 1 || fabsf(mid.x) > half.x + 1.06f * far)
+    return 0;
+  float upper = 10 - center, lower = 186 - center;
+  return (mid.z + half.z) * 220 >= upper * (upper > 0 ? near : far) &&
+         (mid.z - half.z) * 220 <= lower * (lower > 0 ? far : near);
+}
 void enemies_draw(Game *g, uint32_t *frame, int horizon) {
   pixels = frame;
   center = horizon;
@@ -241,10 +328,25 @@ void enemies_draw(Game *g, uint32_t *frame, int horizon) {
       hunter(g, b);
     float fog = sat((visibility - d) / visibility);
     float light = (g->lights ? 1.18f : .21f) * fog;
-    for (int i = 0; i < (k ? 6 : 8); i++)
-      shade(bones + i, light, fog, s);
-    const Face *f = geometry.faces + (k ? geometry.count[0] : 0);
-    for (unsigned i = 0; i < geometry.count[k]; i++)
-      draw_face(f + i);
+    if (k == HUNTER) {
+      for (int i = 0; i < 8; i++)
+        shade(bones + i, light, fog, s);
+      for (unsigned i = 0; i < geometry.hunter; i++)
+        draw_face(geometry.faces + i);
+    } else {
+      const Face *f = geometry.faces + geometry.hunter;
+      int headBatch = (!g->lights || bones[1].base.y > 45) ? 2 : 1;
+      for (int j = 0; j < 7; j++) {
+        const Batch *batch = geometry.batches + j;
+        int id = f->bone;
+        // Two adjacent batches share the head bone and its rotation.
+        if ((id != 1 || j == headBatch) && visible(bones + id, batch)) {
+          shade_walker(bones + id, light, id == 1 ? s / 3 : s);
+          for (int i = 0; i < batch->count; i++)
+            draw_face(f + i);
+        }
+        f += batch->count;
+      }
+    }
   }
 }

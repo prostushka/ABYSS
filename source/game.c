@@ -700,7 +700,7 @@ void game_draw(Game *g, uint32_t *fb) {
     rect(45, 28, 193, 131, RGB(46, 69, 67));
     rect(46, 29, 191, 129, BLACK);
     label(60, 37, "A B Y S S", 2, GREEN);
-    label(60, 62, T("НОЧНАЯ ВАХТА  0.4", "NIGHT WATCH   0.4"), 1, DIM);
+    label(60, 62, T("НОЧНАЯ ВАХТА  0.4.1", "NIGHT WATCH   0.4.1"), 1, DIM);
     const char *items[] = {T("ПОГРУЖЕНИЕ", "DIVE"), T("НАСТРОЙКИ", "SETTINGS"),
                            T("УПРАВЛЕНИЕ", "CONTROLS"), T("ВЫХОД", "QUIT")};
     for (int i = 0; i < 4; i++) {

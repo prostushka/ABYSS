@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 extern const unsigned short terrain[];
 static uint32_t fb[STRIDE * H];
 static void tick(Game *g, unsigned key) { game_step(g, key, 0, 0, 1.f / 30); }
@@ -147,6 +148,42 @@ static void audio_test(void) {
     assert(peak > 9000 && peak < 30000);
   }
 }
+// Sweep through both head meshes with a live attack. Rendering a new pose
+// must not affect pursuit, hit timing, player controls or any other state.
+static void walker_views(void) {
+  Game g, snap;
+  game_init(&g, 0);
+  game_start(&g);
+  g.launch = LOWER;
+  g.lights = 1;
+  g.enemy[HUNTER].x = 240;
+  g.z = 45;
+  for (int m = 0; m < 2; m++) {
+    g.lights = m;
+    for (int i = 0; i < 80; i++) {
+      float d = 10 + .9f * i;
+      g.enemy[WALKER] = (Beast){.x = 0,
+                                .y = d,
+                                .z = g.z + 30,
+                                .yaw = PI,
+                                .attack = 1.2f,
+                                .alert = 3,
+                                .aim = 1.4f};
+      memcpy(&snap, &g, sizeof g);
+      memset(scene_depth, 0, sizeof scene_depth);
+      enemies_draw(&g, fb, 100);
+      assert(!memcmp(&snap, &g, sizeof g));
+      int count = 0;
+      for (int y = 10; y < 186; y++)
+        for (int x = 5; x < 235; x++)
+          count += scene_depth[y][x] != 0;
+      assert(count > 100 || (!m && d > 30));
+      if (!m && d >= 35)
+        assert(!count);
+    }
+  }
+}
+
 int main(void) {
   setbuf(stdout, NULL);
   for (int k = 0; k < COUNT_BEASTS; k++) {
@@ -161,6 +198,7 @@ int main(void) {
   assert(!nav_line(WALKER, -501, 0, 0, 0));
   assert(!sight_clear(0, 0, 1, 0, 40, 1));
   assert(sight_clear(0, 0, 6, 0, 40, 6));
+  walker_views();
   combat();
   audio_test();
   Game g;
@@ -326,7 +364,8 @@ int main(void) {
     g.pitch = (i % 3 - 1) * 48;
     game_draw(&g, fb);
   }
-  puts("OK: pursuit, attacks, cover, stereo, 128 monster views, RU/EN, "
+  puts("OK: 160 Walker views, pursuit, attacks, cover, stereo, 128 monster "
+       "views, RU/EN, "
        "inertia, surface, 5s hold, lift, 320 waterline views,  "
        "crane, instruments, cargo, docking at 10 m, loss, 400 boundary "
        "views");
